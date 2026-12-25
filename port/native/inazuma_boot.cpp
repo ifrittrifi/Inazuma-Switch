@@ -3,6 +3,7 @@
 #include "nand_path.h"
 
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -30,6 +31,25 @@ static void PrepareNand() {
     }
 }
 
+// Di Wii time base sudah berisi waktu setempat sejak 1-1-2000 saat game dijalankan (OSGetTime ->
+// OSTicksToCalendarTime); game memakainya untuk tanggal save dan jadwal latihan di clubroom.
+extern "C" void PPC_SetTimeBaseOrigin(uint64_t ticks);
+static uint64_t WiiTicks(const std::tm& t) {
+    int y = t.tm_year + 1900, m = t.tm_mon + 1;
+    if (m <= 2) --y, m += 12;
+    const int64_t hari = 365LL * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + t.tm_mday - 1 - 730425;   // 730425: 1-1-2000
+    const int64_t detik = hari * 86400 + t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec;
+    return detik > 0 ? static_cast<uint64_t>(detik) * 60750000u : 0;
+}
+static void AturJam() {
+    const std::time_t kini = std::time(nullptr);
+    std::tm t{};
+    if (kini <= 0 || localtime_r(&kini, &t) == nullptr) return;
+    PPC_SetTimeBaseOrigin(WiiTicks(t));
+    std::cerr << "[inazuma] jam " << t.tm_year + 1900 << '-' << t.tm_mon + 1 << '-' << t.tm_mday << ' ' << t.tm_hour
+              << ':' << t.tm_min << std::endl;
+}
+
 // Sesudah bagian data main.dol dimuat, sebelum kode game.
 extern "C" void WiinxAfterDataSections() {
     // OSInit membandingkan IOS yang berjalan (0x80003140) dengan yang diminta disc (0x80003188).
@@ -40,6 +60,7 @@ extern "C" void WiinxAfterDataSections() {
     std::cerr << "[inazuma] kode mod " << std::hex << Memory::Read32(0x809D7DC0u) << ", arena MEM1 0x"
               << Memory::Read32(0x8000310Cu) << "-0x" << Memory::Read32(0x80003110u) << std::dec << std::endl;
     PrepareNand();
+    AturJam();
 }
 
 // OSReport/printf game, satu baris log per baris; dibatasi supaya kartu SD tidak penuh.
