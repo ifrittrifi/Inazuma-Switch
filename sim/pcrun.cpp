@@ -1340,6 +1340,18 @@ static void TugasMenu() {
         if (f != lalu[i]) Say("TUGAS%d %08x (gambar %lu)", i, lalu[i] = f, (unsigned long)g_shown.load());
     }
 }
+// Tugas save game (8SAVETASK di r13-27956): fungsi yang sedang jalan, hasil callback, jumlah selesai, ukuran, tertulis.
+static void TugasSave() {
+    static uint32_t lalu[5];
+    const uint32_t s = GuestWordOk(0x8050D6CC);
+    if (!s) return;
+    const uint32_t t = GuestWordOk(s), n = t ? GuestWordOk(t + 12) : 0, max = t ? GuestWordOk(t + 16) : 0;
+    const uint32_t kini[5] = {t && n < max && max < 64 ? GuestWordOk(GuestWordOk(t) + n * 12) : 0, GuestWordOk(s + 64),
+                              GuestWordOk(s + 68), GuestWordOk(s + 72), GuestWordOk(s + 76)};
+    if (!memcmp(kini, lalu, sizeof kini)) return;
+    memcpy(lalu, kini, sizeof kini);
+    Say("SAVE tugas=%08x hasil=%d selesai=%u ukuran=%u tertulis=%u", kini[0], int(kini[1]), kini[2], kini[3], kini[4]);
+}
 static void* SceneThread(void*) {
     // memori game baru ada setelah game mulai membaca disc
     while (g_readBytes < 4000000) Ms(100);
@@ -1362,7 +1374,8 @@ static void* SceneThread(void*) {
             g_scene = long(a) * 1000 + long(b);
         }
         if (a == 2) TugasMenu();
-        usleep(20000);
+        TugasSave();
+        usleep(10000);
     }
 }
 
@@ -1474,6 +1487,19 @@ static void* PadThread(void*) {
                     }
                 }
                 if (!done) Say("poke GAGAL");
+            } else if (sscanf(line, "banding %99s %lx %ld", word, &a, &b) == 3) {
+                // `banding FILE ALAMAT UKURAN`: memori game lawan file di kartu SD (jalur dari akar kartu)
+                auto it = g_byName.find("WiinxGuestRead32");
+                FILE* in = fopen((g_sd + "/" + word).c_str(), "rb");
+                long beda = 0, pertama = -1, baca = 0;
+                if (in && it != g_byName.end()) {
+                    const auto raw = reinterpret_cast<uint32_t (*)(uint32_t)>(it->second);
+                    uint32_t w;
+                    for (; baca < b && fread(&w, 4, 1, in) == 1; baca += 4)
+                        if (raw(uint32_t(a + baca)) != w && ++beda == 1) pertama = baca;
+                }
+                if (in) fclose(in);
+                Say("BANDING %s: %s, %ld byte dibaca, %ld kata beda, pertama di %ld", word, in ? "ada" : "TIDAK ADA", baca, beda, pertama);
             } else if (sscanf(line, "memory %99s", word) == 1) {
                 // the game's MEM1 and MEM2, one after the other, for a look at leisure
                 auto it = g_byName.find("WiinxGuestRead32");

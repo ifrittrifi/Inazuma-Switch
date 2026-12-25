@@ -5,6 +5,7 @@ on:
     inputs:
       detik: { description: "lama simulasi (detik)", default: "600" }
       tombol: { description: "tombol, dipisah titik koma. Contoh: wait 60000; press A 200", default: "" }
+      tombol2: { description: "jalankan lagi dengan kartu SD yang sama (uji muat save)", default: "" }
       lambat: { description: "jam konsol diperlambat N kali", default: "4" }
 permissions:
   contents: read
@@ -32,12 +33,22 @@ jobs:
         shell: bash
         env:
           TOMBOL: ${{ inputs.tombol }}
+          TOMBOL2: ${{ inputs.tombol2 }}
           DETIK: ${{ inputs.detik }}
           PCRUN_SLOW: ${{ inputs.lambat }}
         run: |
           tr ';' '\n' <<< "$TOMBOL" | sed 's/^ *//' > /opt/sd/tombol.txt
           bash sim/jalankan.sh /opt/sd /opt/sd/tombol.txt "$DETIK" > sim.log 2>&1
           L=/opt/sd/switch/Inazuma-Switch/logs
+          if [ -n "$TOMBOL2" ]; then
+            N=/opt/sd/switch/Inazuma-Switch/system/nand/title/00010004; daftar() { find $N -type f -size +0 | sort | xargs -r sha256sum | sed "s#$N/##"; find $N -type f -printf '%s %P\n' | sort; }
+            echo "=== SAVE sesudah 1"; daftar; cp -r $N /tmp/nand1; mv sim.log sim1.log
+            tr ';' '\n' <<< "$TOMBOL2" | sed 's/^ *//' > /opt/sd/tombol.txt
+            bash sim/jalankan.sh /opt/sd /opt/sd/tombol.txt "$DETIK" > sim2.log 2>&1
+            echo "=== SAVE sesudah 2"; daftar
+            for f in $(cd /tmp/nand1; find . -type f); do echo "beda $f: $(cmp -l /tmp/nand1/$f $N/$f 2>/dev/null | wc -l) byte"; done
+            (echo "=== JALAN 1"; cat sim1.log; echo "=== JALAN 2"; cat sim2.log) > sim.log
+          fi
           echo "=== sim.log ($(wc -l < sim.log) baris)"; grep -vE "buka sdmc:.*(stream|logs)" sim.log > ringkas.log || true; head -c 200000 ringkas.log
           echo; echo "=== akhir sim.log"; tail -c 40000 sim.log
           find $L -type f -printf '=== %p %s\n'
