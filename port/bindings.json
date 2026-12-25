@@ -171,7 +171,6 @@
  "NANDCloseAsync_HLE": "0x802D4F20",
  "NANDClose_HLE": "0x802D4EB0",
  "NANDDelete_HLE": "0x802D3A50",
- "NANDGetLengthAsync_HLE": "0x802D42F0",
  "NANDGetStatus_HLE": "0x802D4650",
  "NANDGetType_HLE": "0x802D69F0",
  "NANDOpenAsync_HLE": "0x802D4D30",

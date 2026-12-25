@@ -29,6 +29,5 @@
  "WPADGetInfoAsync_HLE": "0x802DF350",
  "WPADControlMotor_HLE": "0x802DF570",
  "WPADControlLed_HLE": "0x802DF6C0",
- "WPADGetStatus_HLE": "0x802DD8C0",
- "NANDGetLengthAsync_HLE": "0x802D42F0"
+ "WPADGetStatus_HLE": "0x802DD8C0"
 }
