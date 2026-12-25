@@ -589,8 +589,8 @@ static Result H_fsOpenSdCardFileSystem(FsFileSystem* out) {
 }
 // Saat runtime menulis laporan crash: fungsi mana saja yang ada di tumpukan thread yang crash.
 static void JejakCrash() {
-    static std::atomic<bool> sudah{false};
-    if (sudah.exchange(true)) return;
+    static std::atomic<int> kali{0};
+    if (kali.fetch_add(1) >= 6) return;
     const int fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
     uintptr_t at = reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) & ~7ull;
     static uintptr_t page[512];
@@ -605,7 +605,7 @@ static void JejakCrash() {
             const size_t sp = w.find(' ');
             if (sp == std::string::npos) continue;
             const std::string f = w.substr(sp + 1, 110);
-            if (f == lalu) continue;
+            if (f == lalu || f.compare(0, 5, "_fini") == 0) continue;
             lalu = f;
             Say("  jejak %s", f.c_str());
             ++shown;
@@ -613,6 +613,11 @@ static void JejakCrash() {
         if (n < ssize_t(sizeof page)) break;
     }
     close(fd);
+}
+// Dipanggil di awal __cxa_throw (tumpukan masih utuh): catat pelemparan karena alamat memori salah.
+static void CatatLempar(void*, const uintptr_t* type) {
+    const char* name = type ? reinterpret_cast<const char*>(type[1]) : nullptr;
+    if (name && strstr(name, "AccessViolation")) JejakCrash();
 }
 static Result H_fsFsCreateFile(FsFileSystem*, const char* path, s64 size, u32) {
     if (strstr(path, "crash_")) JejakCrash();
@@ -1677,6 +1682,27 @@ static void Load(const char* path) {
         memcpy(stub + 2, &h.to, 8);
         *site = B(site, stub);
         ++hooked;
+    }
+    if (auto it = g_byName.find("__cxa_throw"); it != g_byName.end()) {
+        auto* site = reinterpret_cast<uint32_t*>(it->second);
+        const uint32_t op = *site;
+        const bool pcrel = (op & 0x1F000000u) == 0x10000000u || (op & 0x7C000000u) == 0x14000000u ||
+                           (op & 0x3B000000u) == 0x18000000u || (op & 0x7C000000u) == 0x34000000u;
+        uint32_t* stub = pcrel ? nullptr : Room(site, 12);
+        if (stub != nullptr) {
+            if (reinterpret_cast<uintptr_t>(stub) % 8 != 0) *stub++ = 0xD503201Fu, Room(site, 1);
+            const void* to = reinterpret_cast<const void*>(CatatLempar);
+            stub[0] = 0xA9BE07E0u;            // stp x0, x1, [sp, #-32]!
+            stub[1] = 0xA9017BE2u;            // stp x2, x30, [sp, #16]
+            stub[2] = 0x58000010u | 6u << 5;  // ldr x16, stub + 8
+            stub[3] = 0xD63F0200u;            // blr x16
+            stub[4] = 0xA9417BE2u;            // ldp x2, x30, [sp, #16]
+            stub[5] = 0xA8C207E0u;            // ldp x0, x1, [sp], #32
+            stub[6] = op;
+            stub[7] = B(stub + 7, site + 1);
+            memcpy(stub + 8, &to, 8);
+            *site = B(site, stub);
+        } else Say("__cxa_throw tidak dilacak");
     }
 
     // Registers the PC answers differently: the thread's block (tpidrro_el0),
