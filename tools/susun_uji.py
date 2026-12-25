@@ -4,7 +4,7 @@
 <folder data uji>: isi uji_1.zip dan uji_2.zip (utuh/, kepala/, isi_mcb1.txt, paket.*, lain.*, stream.*).
 Yang tidak ada diisi nol (file jarang) berukuran asli; <disc>/ada.txt mencatat rentang yang berisi data asli.
 """
-import shutil, struct, sys
+import math, shutil, struct, sys
 from pathlib import Path
 
 src, disc = Path(sys.argv[1]), Path(sys.argv[2])
@@ -61,6 +61,24 @@ for i, o, s, daftar in paket:
     for a, q, n, p in daftar:
         tulis("mcb1.bln", p - 12, struct.pack("<3I", a, q, n) + punya[a, q]); akhir = p + (n + 3 & ~3)
     tulis("mcb1.bln", akhir, struct.pack("<I", 0x7FFF)); lengkap.append(i)
+# Simulasi: berkas arsip yang tidak ikut data uji diganti berkas sejenis terdekat (nomor dan ukuran mirip),
+# paket yang tidak ada dianggap kosong supaya game membaca langsung dari arsip. sim/pcrun.cpp memakai ganti.txt.
+with open(disc/"ganti.txt", "w") as h:
+    for a, nama in enumerate(ARSIP):
+        kep = (f_/nama).open("rb").read(1 << 17); n, pad, mul, sh, mask = struct.unpack("<5I", kep[:20])
+        tab = [((w >> sh) * pad, (w & mask) * mul) for w in struct.unpack(f"<{n}I", kep[20:20 + 4*n])]
+        utuh = [r for r in ada.get(nama, []) if r[1] > 1 << 20]
+        satu = {o for o, _ in ada.get(nama, [])}
+        ada_ = [i for i, (o, z) in enumerate(tab) if o in satu or any(p <= o and o + z <= p + q for p, q in utuh)]
+        punya_ = set(ada_)
+        for i, (o, z) in enumerate(tab):
+            if i in punya_ or not z: continue
+            c = [j for j in ada_ if 0 < tab[j][1] <= z]
+            if not c: continue
+            j = min(c, key=lambda j: abs(i - j)/50 + abs(math.log2(z/tab[j][1])))
+            h.write(f"{nama}\t{o}\t{z}\t{tab[j][0]}\t{tab[j][1]}\t{i}\t{j}\n")
+    for i, o, z, _ in paket:
+        if i not in lengkap: h.write(f"mcb1.bln\t{o}\t{z}\t-1\t0\t{i}\t0\n")
 for h in buka.values(): h.close()
 with open(disc/"ada.txt", "w", encoding="utf-8") as h:
     for f, r in sorted(ada.items()):

@@ -668,6 +668,58 @@ static void AdaRead(int fd, uint64_t at, uint64_t n) {
     }
     pthread_mutex_unlock(&g_adaLock);
 }
+// disc/ganti.txt (tools/susun_uji.py): berkas arsip yang tidak ada di data uji -> berkas sejenis yang ada.
+struct Ganti { uint64_t size, from, fromSize; int index, by; bool said; int64_t kosong; };
+static void Pengganti(int fd, uint64_t at, char* to, uint64_t size) {
+    static std::map<std::string, std::map<uint64_t, Ganti>> tabel;
+    static bool loaded = false;
+    pthread_mutex_lock(&g_adaLock);
+    auto it = g_discFd.find(fd);
+    if (it != g_discFd.end()) {
+        if (!loaded) {
+            loaded = true;
+            char self[512] = {}, link[64];
+            snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+            if (readlink(link, self, sizeof self - 1) > 0) {
+                const std::string host = self;
+                const size_t p = host.find("/disc/files/");
+                if (p != std::string::npos)
+                    if (FILE* h = fopen((host.substr(0, p) + "/disc/ganti.txt").c_str(), "r")) {
+                        char name[128];
+                        long long o, z, a, n;
+                        int i, j;
+                        while (fscanf(h, "%127s %lld %lld %lld %lld %d %d", name, &o, &z, &a, &n, &i, &j) == 7)
+                            tabel[name][o] = {uint64_t(z), uint64_t(a < 0 ? 0 : a), uint64_t(n), i, j, false, a < 0};
+                        fclose(h);
+                    }
+            }
+        }
+        auto t = tabel.find(it->second);
+        if (t != tabel.end()) {
+            auto e = t->second.upper_bound(at);
+            if (e != t->second.begin()) --e;
+            for (; e != t->second.end() && e->first < at + size; ++e) {
+                Ganti& g = e->second;
+                const uint64_t o = e->first;
+                if (o + g.size <= at) continue;
+                if (g.kosong) {   // paket kosong: hanya penanda akhir
+                    static const unsigned char akhir[4] = {0xFF, 0x7F, 0, 0};
+                    for (uint64_t k = 0; k < 4; ++k)
+                        if (o + k >= at && o + k < at + size) to[o + k - at] = char(akhir[k]);
+                } else {
+                    const uint64_t b = std::max(o, at), z = std::min(o + g.fromSize, at + size);
+                    if (b < z) (void)!pread(fd, to + (b - at), z - b, off_t(g.from + (b - o)));
+                }
+                if (!g.said) {
+                    g.said = true;
+                    if (g.kosong) Say("PAKET-KOSONG %x", g.index);
+                    else Say("GANTI %s %d <- %d (%llu byte)", it->second.c_str(), g.index, g.by, (unsigned long long)g.size);
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_adaLock);
+}
 static Result H_fsFileRead(FsFile* f, s64 at, void* to, u64 size, u32, u64* got) {
     AdaRead(int(f->s.session), uint64_t(at), size);
     uint64_t done = 0;
@@ -677,6 +729,7 @@ static Result H_fsFileRead(FsFile* f, s64 at, void* to, u64 size, u32, u64* got)
         if (n == 0) break;
         done += uint64_t(n);
     }
+    Pengganti(int(f->s.session), uint64_t(at), static_cast<char*>(to), done);
     g_readBytes.fetch_add(done);
     *got = done;
     return 0;
