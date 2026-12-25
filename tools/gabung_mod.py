@@ -34,8 +34,8 @@ class Dol:
 
     def rd(self, a): return u32(self.b, self.at(a))
 
-    def add_text(self, addr, data):
-        i = next(i for i in range(7) if not self.s[i][2])
+    def tambah(self, addr, data, kode):
+        i = next(i for i in (range(7) if kode else range(7, 18)) if not self.s[i][2])
         while len(self.b) % 32: self.b.append(0)
         off = len(self.b); self.b += data
         for base, v in ((0, off), (0x48, addr), (0x90, len(data))): struct.pack_into(">I", self.b, base+i*4, v)
@@ -108,7 +108,10 @@ def main(game, out_dol, out_map):
     img += struct.pack(">8I", 0x3C808000, 0x38605854, 0xB0640004, 0x38600001, 0x4E800020, 0, 0, 0)
     entries[stub] = "xt_loader_done"
     put(HOOK, ">I", 0x48000001 | (stub - HOOK) & 0x3FFFFFC)
-    dol.add_text(BASE, bytes(img))
+    # Kode dan data dipisah: penerjemah menganggap alamat yang dirujuk di bagian kode sebagai fungsi.
+    dol.tambah(BASE, bytes(img[:c0]), True)
+    dol.tambah(BASE + c0, bytes(img[c0:stub-BASE]), False)
+    dol.tambah(stub, bytes(img[stub-BASE:]), True)
 
     # Pointer fungsi di dalam mod (tabel callback): sesudah blr/b tanpa link, dan awalnya instruksi.
     code_end = BASE + size
