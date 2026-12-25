@@ -233,6 +233,7 @@ struct HosThread {
 };
 static __thread void* t_hosTls;  // read by the patched `mrs xN, tpidrro_el0`
 static __thread HosThread* t_self;
+static std::atomic<pthread_t> g_gameThread{};
 static pthread_mutex_t g_kernel = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_threadDone = PTHREAD_COND_INITIALIZER;
 static std::vector<HosThread*> g_threads;
@@ -586,7 +587,35 @@ static Result H_fsOpenSdCardFileSystem(FsFileSystem* out) {
     out->s.session = 0x7001;
     return 0;
 }
+// Saat runtime menulis laporan crash: fungsi mana saja yang ada di tumpukan thread yang crash.
+static void JejakCrash() {
+    static std::atomic<bool> sudah{false};
+    if (sudah.exchange(true)) return;
+    const int fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
+    uintptr_t at = reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) & ~7ull;
+    static uintptr_t page[512];
+    int shown = 0;
+    std::string lalu;
+    Say("JEJAK CRASH (thread %p, %s)", static_cast<void*>(t_self), pthread_equal(pthread_self(), g_gameThread) ? "game" : "lain");
+    for (int k = 0; k < 24 && shown < 90; ++k, at += sizeof page) {
+        const ssize_t n = pread(fd, page, sizeof page, off_t(at));
+        for (ssize_t i = 0; i < n / 8 && shown < 90; ++i) {
+            if (page[i] <= g_base || page[i] >= g_base + g_size) continue;
+            const std::string w = Where(page[i]);
+            const size_t sp = w.find(' ');
+            if (sp == std::string::npos) continue;
+            const std::string f = w.substr(sp + 1, 110);
+            if (f == lalu) continue;
+            lalu = f;
+            Say("  jejak %s", f.c_str());
+            ++shown;
+        }
+        if (n < ssize_t(sizeof page)) break;
+    }
+    close(fd);
+}
 static Result H_fsFsCreateFile(FsFileSystem*, const char* path, s64 size, u32) {
+    if (strstr(path, "crash_")) JejakCrash();
     const int fd = open(Host(path).c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0644);
     if (fd < 0) return FsError();
     const Result rc = size > 0 && ftruncate(fd, size) != 0 ? kFsOther : 0;
@@ -1481,7 +1510,6 @@ static void* PadThread(void*) {
 
 // The game thread's processor time: with the same scene, what two builds cost
 // can be compared (qemu's time follows the number of instructions, roughly).
-static std::atomic<pthread_t> g_gameThread{};
 static double GameThreadMs() {
     clockid_t clock;
     timespec t{};
