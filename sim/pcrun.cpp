@@ -1352,6 +1352,16 @@ static void TugasSave() {
     memcpy(lalu, kini, sizeof kini);
     Say("SAVE tugas=%08x hasil=%d selesai=%u ukuran=%u tertulis=%u", kini[0], int(kini[1]), kini[2], kini[3], kini[4]);
 }
+// Layar pilih save (kerja di r13-27320): tugas, penanda (908), slot (910).
+static void TugasSlot() {
+    static uint32_t lalu[2];
+    const uint32_t k = GuestWordOk(0x8050D948), t = k ? GuestWordOk(k) : 0;
+    const uint32_t n = t ? GuestWordOk(t + 12) : 0, max = t ? GuestWordOk(t + 16) : 0;
+    const uint32_t kini[2] = {t && n < max && max < 64 ? GuestWordOk(GuestWordOk(t) + n * 12) : 0, k ? GuestWordOk(k + 908) : 0};
+    if (!memcmp(kini, lalu, sizeof kini)) return;
+    memcpy(lalu, kini, sizeof kini);
+    Say("SLOT tugas=%08x penanda=%04x slot=%u", kini[0], kini[1] >> 16, kini[1] >> 8 & 255);
+}
 static void* SceneThread(void*) {
     // memori game baru ada setelah game mulai membaca disc
     while (g_readBytes < 4000000) Ms(100);
@@ -1375,6 +1385,7 @@ static void* SceneThread(void*) {
         }
         if (a == 2) TugasMenu();
         TugasSave();
+        if (a == 2 && b == 21) TugasSlot();
         usleep(10000);
     }
 }
@@ -1463,7 +1474,7 @@ static void* PadThread(void*) {
                     // (it answers the bytes as they lie, big-endian)
                     const auto raw = reinterpret_cast<uint32_t (*)(uint32_t)>(it->second);
                     const auto read = [raw](uint32_t from) { return __builtin_bswap32(raw(from)); };
-                    const uint32_t base = read(uint32_t(a)), at = base + uint32_t(b);
+                    const uint32_t base = a ? read(uint32_t(a)) : 0x80000000u, at = a ? base + uint32_t(b) : uint32_t(b);
                     if (base < 0x80000000u || base >= 0x94000000u) {
                         Say("[0x%lx] = 0x%08x, bukan pointer", a, base);
                         c = 0;
@@ -1487,6 +1498,9 @@ static void* PadThread(void*) {
                     }
                 }
                 if (!done) Say("poke GAGAL");
+            } else if (sscanf(line, "atau %lx %lx", &a, &b) == 2) {   // `atau ALAMAT BIT`: nyalakan bit
+                GuestPoke(uint32_t(a), GuestWordOk(uint32_t(a)) | uint32_t(b));
+                Say("[0x%lx] |= 0x%lx, terbaca 0x%x", a, b, GuestWordOk(uint32_t(a)));
             } else if (sscanf(line, "banding %99s %lx %ld", word, &a, &b) == 3) {
                 // `banding FILE ALAMAT UKURAN`: memori game lawan file di kartu SD (jalur dari akar kartu)
                 auto it = g_byName.find("WiinxGuestRead32");
