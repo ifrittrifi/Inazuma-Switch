@@ -102,6 +102,15 @@ def main(game, out_dol, out_map):
         elif cmd == 34: put(a, ">B", v & 0xFF)
         else: sys.exit(f"perintah Kamek {cmd} belum ditangani")
 
+    # shdEffInit (thread pemuat) menandai sistem efek siap (stw r30,252(r3)) sebelum EffectSystem::Initialize
+    # membuat daftarnya; effDraw di thread utama lalu membaca daftar kosong. Tandai sesudah selesai.
+    for a, lama, baru in ((0x8033D218, 0x93C300FC, 0x60000000), (0x8033D23C, 0x832300FC, 0x7FD9F378),
+                          (0x8033D258, 0x48000014, 0x60000000), (0x8033D25C, 0x3C630001, 0x3C608090),
+                          (0x8033D260, 0x38000000, 0x386323A8), (0x8033D264, 0x9003C014, 0x93C300FC),
+                          (0x8033D268, 0x9003C018, 0x60000000)):
+        if get(a) != lama: sys.exit(f"{a:08x}: {get(a):08x}, bukan {lama:08x}")
+        put(a, ">I", baru)
+
     # Sisa tugas loader: ID game di 0x80000004 menjadi 'XT', lalu instruksi asli (li r3,1).
     while len(img) % 32: img += b"\0"
     stub = BASE + len(img)

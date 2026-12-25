@@ -3,7 +3,7 @@
 Port Inazuma Eleven GO Strikers 2013 Xtreme (Wii, `S5SJHX`, ENG 2.0) ke Nintendo Switch lewat rekompilasi statis.
 **Repo ini harus tetap private: berisi kode game.**
 
-Status: kode game dan mod berhasil diterjemahkan (16.128 fungsi). NRO berhasil dibangun; di simulasi sampai pengaturan tim Exhibition.
+Status: kode game dan mod berhasil diterjemahkan (16.128 fungsi). NRO berhasil dibangun; di simulasi masuk pertandingan Exhibition (menu utama dilewati).
 
 Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R, ZL, ZR, +, -, D-pad, dua stik).
 
