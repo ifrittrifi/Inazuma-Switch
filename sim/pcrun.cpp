@@ -1294,6 +1294,7 @@ struct Belok { long h, l, h2, l2, at, word; };
 static std::vector<Belok> g_belok;
 static pthread_mutex_t g_belokLock = PTHREAD_MUTEX_INITIALIZER;
 // Tugas teratas menu (11_stMenuWork di r13-27096: dua cTASK) supaya terlihat layar mana yang menunggu.
+static std::atomic<uint32_t> g_tugas{0};
 static void TugasMenu() {
     static uint32_t lalu[2];
     const uint32_t kerja = GuestWordOk(0x8050DA28);
@@ -1301,6 +1302,7 @@ static void TugasMenu() {
         const uint32_t t = kerja ? GuestWordOk(kerja + 4 * i) : 0;
         const uint32_t n = t ? GuestWordOk(t + 12) : 0, max = t ? GuestWordOk(t + 16) : 0;
         const uint32_t f = t && n < max && max < 64 ? GuestWordOk(GuestWordOk(t) + n * 12) : 0;
+        if (i == 0) g_tugas = f;
         if (f != lalu[i]) Say("TUGAS%d %08x (gambar %lu)", i, lalu[i] = f, (unsigned long)g_shown.load());
     }
 }
@@ -1362,6 +1364,16 @@ static void* PadThread(void*) {
                     Ms(700);
                 }
                 Say("until %ld/%ld: %s", a, b, there() ? "SAMPAI" : "WAKTU HABIS");
+            } else if (sscanf(line, "tugas %lx %ld %99s", &a, &b, word) == 3) {
+                // `tugas FUNGSI DETIK TOMBOL`: tekan berulang sampai layar menu dengan tugas itu
+                const time_t end = time(nullptr) + b;
+                while (g_tugas != uint32_t(a) && time(nullptr) < end) {
+                    g_buttons = ButtonsOf(word);
+                    Ms(150);
+                    g_buttons = 0;
+                    Ms(1200);
+                }
+                Say("tugas %lx: %s", a, g_tugas == uint32_t(a) ? "SAMPAI" : "WAKTU HABIS");
             } else if (Belok x{}; sscanf(line, "belok %ld %ld %ld %ld %lx %lx", &x.h, &x.l, &x.h2, &x.l2, &x.at, &x.word) >= 4) {
                 pthread_mutex_lock(&g_belokLock);
                 g_belok.push_back(x);
