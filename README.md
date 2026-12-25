@@ -3,7 +3,7 @@
 Port Inazuma Eleven GO Strikers 2013 Xtreme (Wii, `S5SJHX`, ENG 2.0) ke Nintendo Switch lewat rekompilasi statis.
 **Repo ini harus tetap private: berisi kode game.**
 
-Status: kode game dan mod sudah disatukan dan dipetakan. NRO belum pernah dibangun.
+Status: kode game dan mod berhasil diterjemahkan (16.128 fungsi). NRO belum pernah dibangun.
 
 ## Workflow (semua manual)
 
