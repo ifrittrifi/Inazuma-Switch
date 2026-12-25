@@ -611,6 +611,7 @@ static Result H_fsFsGetEntryType(FsFileSystem*, const char* path, FsDirEntryType
     *out = S_ISDIR(s.st_mode) ? FsDirEntryType_Dir : FsDirEntryType_File;
     return 0;
 }
+static void AdaOpen(int fd, const std::string& host);
 static Result H_fsFsOpenFile(FsFileSystem*, const char* path, u32 mode, FsFile* out) {
     struct stat s;
     const std::string host = Host(path);
@@ -620,12 +621,55 @@ static Result H_fsFsOpenFile(FsFileSystem*, const char* path, u32 mode, FsFile* 
     if (fd < 0) return FsError();
     memset(out, 0, sizeof *out);
     out->s.session = Handle(fd);
+    AdaOpen(int(out->s.session), host);
     g_opened.fetch_add(1);
     static const bool trace = getenv("PCRUN_FILES") != nullptr;
     if (trace) Say("buka %s", path);
     return 0;
 }
+// Data uji hanya sebagian (disc/ada.txt): baca di luar rentang itu menghasilkan nol, jadi dilaporkan.
+static std::map<int, std::string> g_discFd;
+static std::map<std::string, std::vector<std::pair<uint64_t, uint64_t>>> g_ada;
+static pthread_mutex_t g_adaLock = PTHREAD_MUTEX_INITIALIZER;
+static void AdaOpen(int fd, const std::string& host) {
+    const size_t p = host.find("/disc/files/");
+    pthread_mutex_lock(&g_adaLock);
+    static bool loaded = false;
+    if (p != std::string::npos && !loaded) {
+        loaded = true;
+        if (FILE* h = fopen((host.substr(0, p) + "/disc/ada.txt").c_str(), "r")) {
+            char line[512];
+            while (fgets(line, sizeof line, h)) {
+                char* a = strchr(line, '\t');
+                if (!a) continue;
+                *a = 0;
+                char* e;
+                const uint64_t o = strtoull(a + 1, &e, 10), n = strtoull(e, nullptr, 10);
+                auto& v = g_ada[line];
+                if (!v.empty() && o <= v.back().second) v.back().second = std::max(v.back().second, o + n);
+                else v.push_back({o, o + n});
+            }
+            fclose(h);
+        }
+    }
+    if (p != std::string::npos) g_discFd[fd] = host.substr(p + 12);
+    else g_discFd.erase(fd);
+    pthread_mutex_unlock(&g_adaLock);
+}
+static void AdaRead(int fd, uint64_t at, uint64_t n) {
+    pthread_mutex_lock(&g_adaLock);
+    auto it = g_discFd.find(fd);
+    if (it != g_discFd.end() && !g_ada.empty()) {
+        bool have = false;
+        auto r = g_ada.find(it->second);
+        if (r != g_ada.end())
+            for (const auto& x : r->second) have |= at >= x.first && at < x.second;
+        if (!have) Say("DATA-KOSONG %s offset=%llu panjang=%llu", it->second.c_str(), (unsigned long long)at, (unsigned long long)n);
+    }
+    pthread_mutex_unlock(&g_adaLock);
+}
 static Result H_fsFileRead(FsFile* f, s64 at, void* to, u64 size, u32, u64* got) {
+    AdaRead(int(f->s.session), uint64_t(at), size);
     uint64_t done = 0;
     while (done < size) {
         const ssize_t n = pread(int(f->s.session), static_cast<char*>(to) + done, size - done, at + s64(done));

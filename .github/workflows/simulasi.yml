@@ -1,4 +1,4 @@
-# Jalankan build Switch di server (qemu, tanpa gambar) dengan data dari release `data-uji`.
+# Jalankan build Switch di server (qemu, tanpa gambar) dengan data dari cabang `uji-data` (tools/susun_uji.py).
 name: simulasi
 on:
   workflow_dispatch:
@@ -17,13 +17,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { ref: uji-data, path: uji, persist-credentials: false }
       - name: Paket
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates python3 g++-aarch64-linux-gnu qemu-user
       - name: Data dan build
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: python3 tools/ambil_uji.py /opt/sd
+        run: |
+          python3 tools/ambil_uji.py /opt/sd
+          python3 tools/susun_uji.py uji /opt/sd/switch/Inazuma-Switch/disc
       - name: Simulasi
         shell: bash
         env:
@@ -34,20 +38,12 @@ jobs:
           tr ';' '\n' <<< "$TOMBOL" | sed 's/^ *//' > /opt/sd/tombol.txt
           bash sim/jalankan.sh /opt/sd /opt/sd/tombol.txt "$DETIK" > sim.log 2>&1
           tail -c 60000 sim.log
-      - name: File kosong yang dibuka game
-        if: always()
-        shell: bash
-        run: |
-          grep -oE 'disc/files/[^ ]+' sim.log | sed 's#^disc/##' | sort -u > dibuka.txt || true
-          sort /opt/sd/kosong.txt | comm -12 - dibuka.txt | tee dibuka_kosong.txt | head -100
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: sim-log
           path: |
             sim.log
-            dibuka.txt
-            dibuka_kosong.txt
             /opt/sd/switch/Inazuma-Switch/logs
           if-no-files-found: warn
           retention-days: 7

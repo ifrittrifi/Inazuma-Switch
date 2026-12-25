@@ -12,7 +12,7 @@ Status: kode game dan mod sudah disatukan dan dipetakan. NRO belum pernah dibang
 | `translate` | terjemahkan kode saja, untuk memeriksa |
 | `full-build` | bangun NRO dari nol |
 | `no-cache-build` | bangun NRO, hanya yang berubah |
-| `simulasi` | jalankan hasil build di server (tanpa gambar); perlu data dari `tools/kirim_data.sh` |
+| `simulasi` | jalankan hasil build di server (tanpa gambar); perlu cabang `uji-data` (isi `ambil_uji.sh` dan `ambil_uji_2.sh`) |
 
 ## Kartu SD
 
