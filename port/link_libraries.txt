@@ -1,0 +1,2 @@
+# zlib: inflate PNG (patch 0005 libdol-nx)
+z

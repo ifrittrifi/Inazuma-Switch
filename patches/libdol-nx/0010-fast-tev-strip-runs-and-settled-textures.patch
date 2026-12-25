@@ -1,0 +1,1070 @@
+--- a/include/wiinx/format/gx/command.hpp
++++ b/include/wiinx/format/gx/command.hpp
+@@ -45,6 +45,10 @@
+     // ConvertVerticesFused(*plan, *fused, count, out) - `records` and `bytes`
+     // are then the stream's, not direct records
+     const FusedSource* fused = nullptr;
++    // Not zero and the draw before's: `plan` and all of `fused` but its records
++    // are what they were for that one. A model is hundreds of short strips from
++    // the same arrays; one can then go on where the last one ended.
++    std::uint32_t epoch = 0;
+ };
+ 
+ class CommandProcessor {
+@@ -70,7 +74,10 @@
+     // Draws from indexed formats come with `fused` set (and not expanded)
+     // when every array they read is in memory: the caller converts them
+     // straight from the arrays. Off by default: `records` are direct then.
+-    void SetFusedConversion(bool on) { mFusedConversion = on; }
++    void SetFusedConversion(bool on) {
++        mFusedConversion = on;
++        mRepeat = false;
++    }
+     using ChangeFn = std::function<void()>;
+     void SetBeforeChange(ChangeFn change) { mBeforeChange = std::move(change); }
+     // what the change about to happen is, while the hook runs: kind << 16 |
+@@ -105,12 +112,23 @@
+     std::vector<std::uint8_t> mExpanded;
+     bool mFusedConversion = false;
+     FusedSource mFused;
++    // The last fused draw, while the next one from its table can only differ in
++    // its primitive, count and records: every array window holds whatever an
++    // index can name, so nothing need be looked at again (LoadCP ends it).
++    // A battle here is 17,000 strips a frame, and working all of it out for
++    // each was most of the time spent reading commands.
++    bool mRepeat = false;
++    Draw mRepeatDraw;
++    std::uint32_t mEpoch = 0;
+     // the last window of guest memory each array was read through: a battle
+     // frame makes thousands of draws from the same few arrays, and looking
+     // the memory up again for each (Contains, then GetPointer) was a few
+     // percent of the render thread
+     std::array<const std::uint8_t*, 16> mWindow{};
+     std::array<std::uint32_t, 16> mWindowAddress{}, mWindowLength{};
++    // the longest window asked for at that address, there or not: one that
++    // runs past the end of memory is not asked for again at each draw
++    std::array<std::uint32_t, 16> mWindowAsked{};
+     std::uint64_t mSlowLookups = 0;
+     std::vector<std::uint32_t> mXfWords;
+     int mDepth = 0;
+--- a/include/wiinx/format/gx/tev.hpp
++++ b/include/wiinx/format/gx/tev.hpp
+@@ -29,6 +29,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <string>
++#include <vector>
+ 
+ namespace wiinx::gx {
+ 
+@@ -121,7 +122,14 @@
+ 
+ // The fragment shader for `config`, GLSL 460 for UAM. Empty when the config
+ // names something out of range (a stage count past 16, an unknown argument).
+-std::string TevFragmentGlsl(const TevConfig& config);
++// `fast`: the same results in a fraction of the GPU's time - whole numbers kept
++// in floats instead of converted back and forth. Its uniform block goes on after
++// indMtx with vec4 regi[4], regw[4], konst[4]: AppendFastTevUniforms.
++std::string TevFragmentGlsl(const TevConfig& config, bool fast = false);
++
++// The fast shader's registers and constants, worked out from tevreg and kcolor
++// at the start of `block` (State::TevUniforms) and added at its end.
++void AppendFastTevUniforms(std::vector<std::uint8_t>& block);
+ 
+ // A byte string naming `config` for a cache: equal configurations give equal
+ // keys, and anything the shader depends on changes it. Field by field, so
+--- a/src/format/gx/command.cpp
++++ b/src/format/gx/command.cpp
+@@ -105,6 +105,7 @@
+     if ((reg == 0x50 && value == mVcdLo && mVcdSet) || (reg == 0x60 && value == mVcdHi && mVcdSet)) {
+         return;
+     }
++    mRepeat = false;
+     if (reg == 0x50) {
+         mVcdLo = value;
+     } else if (reg == 0x60) {
+@@ -218,6 +219,24 @@
+     if (size - pos < 2) {
+         return false;
+     }
++    if (mRepeat && (cmd & 7) == mRepeatDraw.table) {
++        const std::uint16_t count = Be16(data + pos);
++        const std::size_t bytes = mFused.streamSize * count;
++        if (size - pos - 2 < bytes) {
++            return false;
++        }
++        mFused.records = data + pos + 2;
++        pos += 2 + bytes;
++        if (mDraw) {
++            mRepeatDraw.primitive = cmd & 0xF8;
++            mRepeatDraw.count = count;
++            mRepeatDraw.records = mFused.records;
++            mRepeatDraw.bytes = bytes;
++            mDraw(mRepeatDraw);
++        }
++        return true;
++    }
++    mRepeat = false;
+     Draw draw;
+     draw.primitive = cmd & 0xF8;
+     draw.table = cmd & 7;
+@@ -255,18 +274,34 @@
+         // each array as one window up to the highest index the draw reads;
+         // one that is not all there falls back to a lookup per vertex
+         std::array<const std::uint8_t*, VaCount> bases{};
++        bool whole = true;  // (every window holds all its indices can name)
+         for (unsigned i = 0; i < attrCount && mMemory; ++i) {
+             const LayoutAttr& a = layout.attrs[i];
+             if (a.type == kDirect) {
+                 continue;
+             }
++            const std::uint32_t array = a.attr - VaPos;
++            const std::uint32_t address = mArrayBase[array];
++            const std::uint32_t all = (a.type == kIndex8 ? 0xFFu : 0xFFFFu) * mArrayStride[array] + a.size;
++            if (mWindowAddress[array] != address || mWindowAsked[array] < all) {
++                const std::uint8_t* window = mMemory(address, all);
++                if (window || mWindowAddress[array] != address) {
++                    mWindow[array] = window;
++                    mWindowLength[array] = window ? all : 0;
++                }
++                mWindowAddress[array] = address;
++                mWindowAsked[array] = all;
++            }
++            if (mWindow[array] && mWindowAddress[array] == address && all <= mWindowLength[array]) {
++                bases[i] = mWindow[array];
++                continue;
++            }
++            whole = false;
+             std::uint32_t highest = 0;
+             for (std::uint16_t v = 0; v < draw.count; ++v) {
+                 const std::uint32_t index = indexAt(a, in + v * streamSize);
+                 highest = index > highest ? index : highest;
+             }
+-            const std::uint32_t array = a.attr - VaPos;
+-            const std::uint32_t address = mArrayBase[array];
+             const std::uint32_t need = highest * mArrayStride[array] + a.size;
+             if (mWindow[array] && mWindowAddress[array] == address && need <= mWindowLength[array]) {
+                 bases[i] = mWindow[array];
+@@ -312,6 +347,12 @@
+             draw.records = in;
+             draw.bytes = streamBytes;
+             draw.fused = &mFused;
++            mEpoch = mEpoch == 0xFFFFFFFFu ? 1 : mEpoch + 1;
++            draw.epoch = mEpoch;
++            if (whole) {
++                mRepeatDraw = draw;
++                mRepeat = true;
++            }
+             if (mDraw) {
+                 mDraw(draw);
+             }
+--- a/src/format/gx/tev.cpp
++++ b/src/format/gx/tev.cpp
+@@ -6,6 +6,10 @@
+ // in the registers' 11-bit signed range.
+ #include "wiinx/format/gx/tev.hpp"
+ 
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
+ #include <string_view>
+ 
+ namespace wiinx::gx {
+@@ -144,6 +148,22 @@
+         return s;
+     }
+ 
++    // The indirect stage's sample, as Dolphin reads it: the coordinate in GX's
++    // fixed point (7 fraction bits of texels), divided by the stage's scale, and
++    // the texel's alpha, blue and green as s, t and u.
++    std::string IndirectSample(unsigned i) const {
++        std::string s;
++        const IndStage& ind = config.indStages[i];
++        const std::string m = "texMap" + Num(ind.texMap & 7), tc = "vTexCoord" + Num(ind.texCoord);
++        s += "    ivec3 iindtex" + Num(i) + ";\n    {\n"
++             "        vec2 dim = vec2(textureSize(" + m + ", 0)) * 128.0;\n"
++             "        ivec2 fx = ivec2(floor(" + tc + ".xy / " + tc + ".z * dim)) >> ivec2(" +
++             Num(ind.scaleS) + ", " + Num(ind.scaleT) + ");\n"
++             "        vec4 v = texture(" + m + ", vec2(fx) / dim);\n"
++             "        iindtex" + Num(i) + " = ivec3(round(vec3(v.a, v.b, v.g) * 255.0));\n    }\n";
++        return s;
++    }
++
+     // what a stage reads as its texture when it has none: GX gives 0 with no
+     // texture coordinates at all, 1 otherwise
+     std::string NoTexture() const { return config.texCoordCount == 0 ? "0.0" : "1.0"; }
+@@ -307,6 +327,32 @@
+         }
+     }
+ 
++    // the fog over `rgb` (0..1); nothing without a fog function
++    static std::string Fog(const TevConfig& config, const std::string& rgb) {
++        std::string s;
++        const unsigned fogFn = config.fogType & 7;
++        if (fogFn >= 2) {
++            // the depth GX fogs by: the 24-bit z this fragment would write
++            s += "\n    // fog, as Dolphin computes it\n"
++                 "    uint z24 = uint(round(clamp(gl_FragCoord.z, 0.0, 1.0) * 16777215.0));\n";
++            if (config.fogType & 8) {
++                s += "    float ze = tev.fogParams.x * float(z24) / 16777216.0;\n";
++            } else {
++                s += "    float ze = (tev.fogParams.x * 16777216.0) / (tev.fogParams.z - float(z24 >> uint(tev.fogParams.w)));\n";
++            }
++            s += "    float fog = clamp(ze - tev.fogParams.y, 0.0, 1.0);\n";
++            switch (fogFn) {
++            case 4: s += "    fog = 1.0 - exp2(-8.0 * fog);\n"; break;
++            case 5: s += "    fog = 1.0 - exp2(-8.0 * fog * fog);\n"; break;
++            case 6: s += "    fog = exp2(-8.0 * (1.0 - fog));\n"; break;
++            case 7: s += "    fog = 1.0 - fog;\n    fog = exp2(-8.0 * fog * fog);\n"; break;
++            default: break;  // linear
++            }
++            s += "    " + rgb + " = mix(clamp(" + rgb + ", 0.0, 1.0), tev.fogColor.rgb, fog);\n";
++        }
++        return s;
++    }
++
+     std::string Run() {
+         if (config.stageCount < 1 || config.stageCount > 16 || config.texCoordCount > 8) {
+             return {};
+@@ -344,14 +390,7 @@
+             if (!HasIndStage(i)) {
+                 continue;
+             }
+-            const IndStage& ind = config.indStages[i];
+-            const std::string m = "texMap" + Num(ind.texMap & 7), tc = "vTexCoord" + Num(ind.texCoord);
+-            s += "    ivec3 iindtex" + Num(i) + ";\n    {\n"
+-                 "        vec2 dim = vec2(textureSize(" + m + ", 0)) * 128.0;\n"
+-                 "        ivec2 fx = ivec2(floor(" + tc + ".xy / " + tc + ".z * dim)) >> ivec2(" +
+-                 Num(ind.scaleS) + ", " + Num(ind.scaleT) + ");\n"
+-                 "        vec4 v = texture(" + m + ", vec2(fx) / dim);\n"
+-                 "        iindtex" + Num(i) + " = ivec3(round(vec3(v.a, v.b, v.g) * 255.0));\n    }\n";
++            s += IndirectSample(i);
+         }
+         for (unsigned i = 0; i < config.stageCount; ++i) {
+             const TevStage& stage = config.stages[i];
+@@ -391,29 +430,427 @@
+             s += "\n    int alphaTest = int(round(clamp(prev.a, 0.0, 1.0) * 255.0));\n"
+                  "    if (!(" + pass + ")) {\n        discard;\n    }\n";
+         }
+-        const unsigned fogFn = config.fogType & 7;
+-        if (fogFn >= 2) {
+-            // the depth GX fogs by: the 24-bit z this fragment would write
+-            s += "\n    // fog, as Dolphin computes it\n"
+-                 "    uint z24 = uint(round(clamp(gl_FragCoord.z, 0.0, 1.0) * 16777215.0));\n";
+-            if (config.fogType & 8) {
+-                s += "    float ze = tev.fogParams.x * float(z24) / 16777216.0;\n";
++        s += Fog(config, "prev.rgb");
++        s += "\n    outColor = clamp(prev, 0.0, 1.0);\n";
++        if (config.dstAlpha) {
++            // (after the alpha test, which tested the TEV's alpha)
++            s += "    outColor.a = tev.fogColor.w;\n";
++        }
++        s += "}\n";
++        return ok ? s : std::string();
++    }
++};
++
++// ---------- the same arithmetic in floats that hold whole numbers
++//
++// The shaders above ask the GPU for four float-to-integer conversions, an
++// integer multiplication and three floors a channel a stage; on the Switch's
++// GPU conversions run at a quarter of its rate and an integer multiplication
++// is three instructions. A menu of a dozen screen-sized layers took 45 ms of
++// GPU a frame (Basara 3 Utage's character select, testing run 12).
++//
++// Every number here is 0..255 (or the registers' -1024..1023) in a float, and
++// stays whole: a texel and a rasterised colour are rounded once as they are
++// read, the registers and constants arrive whole (AppendFastTevUniforms), and
++// a combiner's product is a multiple of 1/256 under 2^10, which a float holds
++// exactly - so its one floor gives the integers' result, not one near it. The
++// wrap to eight bits and the clamps are written only where the value can be
++// out of range, which the generator follows from stage to stage.
++struct FastGenerator {
++    const TevConfig& config;
++    bool ok = true;
++
++    // a register's colour or alpha: as the uniforms loaded it (any of its
++    // eleven bits), written by a stage and within 0..255, or written and not
++    enum class Held : std::uint8_t { Loaded, Byte, Wide };
++    Held rgb[4] = {Held::Loaded, Held::Loaded, Held::Loaded, Held::Loaded};
++    Held alpha[4] = {Held::Loaded, Held::Loaded, Held::Loaded, Held::Loaded};
++
++    // an operand: its text, and the range its value is known to be in (a
++    // constant when both ends are the same)
++    struct Value {
++        std::string text;
++        float lo = 0.0f, hi = 255.0f;
++        bool Is(float v) const { return lo == v && hi == v; }
++        bool Constant() const { return lo == hi; }
++    };
++
++    static std::string Float(float v) {
++        char text[32];
++        std::snprintf(text, sizeof(text), "%.9g", static_cast<double>(v));
++        std::string s(text);
++        if (s.find_first_of(".e") == std::string::npos) {
++            s += ".0";
++        }
++        return v < 0.0f ? "(" + s + ")" : s;
++    }
++    static Value Number(float v, bool vec) { return {vec ? "vec3(" + Float(v) + ")" : Float(v), v, v}; }
++
++    // register `r` (0 PREV .. 3 REG2): its colour, or its alpha (`a`) as a
++    // scalar or three times over; `wrapped` for the A, B and C inputs, which
++    // read eight bits of it
++    Value Register(unsigned r, bool a, bool vec, bool wrapped) const {
++        static constexpr const char* kNames[4] = {"prev", "reg0", "reg1", "reg2"};
++        const Held held = a ? alpha[r] : rgb[r];
++        const std::string part = a ? ".a" : ".rgb";
++        std::string text;
++        Value v;
++        if (held == Held::Loaded) {
++            text = (wrapped ? "tev.regw[" : "tev.regi[") + Num(r) + "]" + part;
++        } else {
++            text = kNames[r] + part;
++            if (held == Held::Wide && wrapped) {
++                text = "tev_low8(" + text + ")";
++            }
++        }
++        if (held != Held::Byte && !wrapped) {
++            v.lo = -1024.0f, v.hi = 1023.0f;
++        }
++        v.text = a && vec ? "vec3(" + text + ")" : text;
++        return v;
++    }
++
++    // GX_TEV_KCSEL / KASEL: the eighths as the eight-bit values they are, or
++    // a constant register
++    Value Konst(std::uint8_t sel, bool vec) {
++        static constexpr float kEighths[8] = {255.0f, 223.0f, 191.0f, 159.0f, 128.0f, 96.0f, 64.0f, 32.0f};
++        static constexpr const char* kComp = "rgba";
++        if (sel <= 7) {
++            return Number(kEighths[sel], vec);
++        }
++        Value v;
++        if (vec && sel >= 0x0C && sel <= 0x0F) {
++            v.text = "tev.konst[" + Num(sel - 0x0C) + "].rgb";
++            return v;
++        }
++        if (sel >= 0x10 && sel <= 0x1F) {
++            const std::string one = "tev.konst[" + Num(sel & 3) + "]." + kComp[(sel - 0x10) / 4];
++            v.text = vec ? "vec3(" + one + ")" : one;
++            return v;
++        }
++        ok = false;
++        return Number(0.0f, vec);
++    }
++
++    Value ColorArg(std::uint8_t arg, unsigned i, const TevStage& stage, bool textured, bool wrapped) {
++        const TevSwap& tex = config.swapTable[stage.texSwap & 3];
++        const TevSwap& ras = config.swapTable[stage.rasSwap & 3];
++        const float none = config.texCoordCount == 0 ? 0.0f : 255.0f;  // (no texture: 0 without coordinates, else 1)
++        const bool rasOn = stage.channel == TevChannel::Color0 || stage.channel == TevChannel::Color1;
++        const std::string rasName = stage.channel == TevChannel::Color1 ? "ras1." : "ras0.";
++        Value v;
++        switch (static_cast<TevColorArg>(arg)) {
++        case TevColorArg::CPrev: return Register(0, false, true, wrapped);
++        case TevColorArg::APrev: return Register(0, true, true, wrapped);
++        case TevColorArg::C0: return Register(1, false, true, wrapped);
++        case TevColorArg::A0: return Register(1, true, true, wrapped);
++        case TevColorArg::C1: return Register(2, false, true, wrapped);
++        case TevColorArg::A1: return Register(2, true, true, wrapped);
++        case TevColorArg::C2: return Register(3, false, true, wrapped);
++        case TevColorArg::A2: return Register(3, true, true, wrapped);
++        case TevColorArg::TexC:
++            if (!textured) return Number(none, true);
++            v.text = "sampled" + Num(i) + "." + Swizzle3(tex);
++            return v;
++        case TevColorArg::TexA:
++            if (!textured) return Number(none, true);
++            v.text = "vec3(sampled" + Num(i) + "." + std::string(SwapLetter(tex.a)) + ")";
++            return v;
++        case TevColorArg::RasC:
++            if (!rasOn) return Number(0.0f, true);
++            v.text = rasName + Swizzle3(ras);
++            return v;
++        case TevColorArg::RasA:
++            if (!rasOn) return Number(0.0f, true);
++            v.text = "vec3(" + rasName + std::string(SwapLetter(ras.a)) + ")";
++            return v;
++        case TevColorArg::One: return Number(255.0f, true);
++        case TevColorArg::Half: return Number(128.0f, true);
++        case TevColorArg::Konst: return Konst(stage.kcolorSel, true);
++        case TevColorArg::Zero: return Number(0.0f, true);
++        }
++        ok = false;
++        return Number(0.0f, true);
++    }
++
++    Value AlphaArg(std::uint8_t arg, unsigned i, const TevStage& stage, bool textured, bool wrapped) {
++        const TevSwap& tex = config.swapTable[stage.texSwap & 3];
++        const TevSwap& ras = config.swapTable[stage.rasSwap & 3];
++        const bool rasOn = stage.channel == TevChannel::Color0 || stage.channel == TevChannel::Color1;
++        Value v;
++        switch (static_cast<TevAlphaArg>(arg)) {
++        case TevAlphaArg::APrev: return Register(0, true, false, wrapped);
++        case TevAlphaArg::A0: return Register(1, true, false, wrapped);
++        case TevAlphaArg::A1: return Register(2, true, false, wrapped);
++        case TevAlphaArg::A2: return Register(3, true, false, wrapped);
++        case TevAlphaArg::TexA:
++            if (!textured) return Number(config.texCoordCount == 0 ? 0.0f : 255.0f, false);
++            v.text = "sampled" + Num(i) + "." + std::string(SwapLetter(tex.a));
++            return v;
++        case TevAlphaArg::RasA:
++            if (!rasOn) return Number(0.0f, false);
++            v.text = std::string(stage.channel == TevChannel::Color1 ? "ras1." : "ras0.") + std::string(SwapLetter(ras.a));
++            return v;
++        case TevAlphaArg::Konst: return Konst(stage.kalphaSel, false);
++        case TevAlphaArg::Zero: return Number(0.0f, false);
++        }
++        ok = false;
++        return Number(0.0f, false);
++    }
++
++    // `v` times 1, 2 or 4
++    static Value Times(const Value& v, float s) {
++        return s == 1.0f ? v : Value{"(" + v.text + " * " + Float(s) + ")", v.lo * s, v.hi * s};
++    }
++
++    // a combiner's value, clamped; statements it needs first go to `s`.
++    // `name` is unique to it; `colorA`, `colorB`: what the alpha combiner's
++    // wider compares read.
++    Value Combine(const TevCombiner& k, const Value& a, const Value& b, const Value& c, const Value& d, bool vec,
++                  const Value& colorA, const Value& colorB, const std::string& name, std::string& s) {
++        const std::string type = vec ? "vec3" : "float";
++        Value out;
++        switch (k.op) {
++        case TevOp::Add:
++        case TevOp::Sub: {
++            const bool sub = k.op == TevOp::Sub, half = k.scale == TevScale::Half;
++            const float scale = k.scale == TevScale::Two ? 2.0f : k.scale == TevScale::Four ? 4.0f : 1.0f;
++            float bias = 0.0f;
++            switch (k.bias) {
++            case TevBias::Zero: break;
++            case TevBias::AddHalf: bias = 128.0f; break;
++            case TevBias::SubHalf: bias = -128.0f; break;
++            default: ok = false; break;
++            }
++            // (tev_regular's rounding term, over 256)
++            const float round = half == !vec ? (sub ? 127.0f : 128.0f) / 256.0f : 0.0f;
++            // A + (B - A) C, floored; C is 0..255 with its top bit added, over 256
++            Value lerp;
++            if (c.Is(0.0f) || a.text == b.text) {
++                lerp = Times(a, scale);
++            } else if (c.Is(255.0f)) {
++                lerp = Times(b, scale);
+             } else {
+-                s += "    float ze = (tev.fogParams.x * 16777216.0) / (tev.fogParams.z - float(z24 >> uint(tev.fogParams.w)));\n";
++                std::string weight;
++                if (c.Constant()) {
++                    weight = Float((c.lo + (c.lo >= 128.0f ? 1.0f : 0.0f)) / 256.0f);
++                } else {
++                    weight = "w" + name;
++                    s += "    " + type + " " + weight + " = (" + c.text + " + " +
++                         (vec ? "vec3(greaterThanEqual(" + c.text + ", vec3(128.0)))" : "float(" + c.text + " >= 128.0)") +
++                         ") * 0.00390625;\n";
++                }
++                std::string mix = a.Is(0.0f)   ? b.text + " * " + weight
++                                  : b.Is(0.0f) ? a.text + " - " + a.text + " * " + weight
++                                               : "(" + b.text + " - " + a.text + ") * " + weight + " + " + a.text;
++                if (scale != 1.0f) {
++                    mix = "(" + mix + ") * " + Float(scale);
++                }
++                if (round != 0.0f) {
++                    mix += " + " + Float(round);
++                }
++                lerp.text = "floor(" + mix + ")";
++                lerp.lo = 0.0f, lerp.hi = 255.0f * scale;
+             }
+-            s += "    float fog = clamp(ze - tev.fogParams.y, 0.0, 1.0);\n";
+-            switch (fogFn) {
+-            case 4: s += "    fog = 1.0 - exp2(-8.0 * fog);\n"; break;
+-            case 5: s += "    fog = 1.0 - exp2(-8.0 * fog * fog);\n"; break;
+-            case 6: s += "    fog = exp2(-8.0 * (1.0 - fog));\n"; break;
+-            case 7: s += "    fog = 1.0 - fog;\n    fog = exp2(-8.0 * fog * fog);\n"; break;
+-            default: break;  // linear
++            // (D + bias) scaled, and the lerp added or taken away
++            Value base = d;
++            if (bias != 0.0f) {
++                base = d.Constant() ? Number(d.lo + bias, vec)
++                                    : Value{"(" + d.text + " + " + Float(bias) + ")", d.lo + bias, d.hi + bias};
++            }
++            base = base.Constant() ? Number(base.lo * scale, vec) : Times(base, scale);
++            if (lerp.Constant() && lerp.Is(0.0f)) {
++                out = base;
++            } else if (base.Is(0.0f) && !sub) {
++                out = lerp;
++            } else {
++                out.text = base.text + (sub ? " - " : " + ") + lerp.text;
++                out.lo = sub ? base.lo - lerp.hi : base.lo + lerp.lo;
++                out.hi = sub ? base.hi - lerp.lo : base.hi + lerp.hi;
++            }
++            if (half) {
++                out = {"floor((" + out.text + ") * 0.5)", std::floor(out.lo * 0.5f), std::floor(out.hi * 0.5f)};
+             }
+-            s += "    prev.rgb = mix(clamp(prev.rgb, 0.0, 1.0), tev.fogColor.rgb, fog);\n";
++            break;
+         }
+-        s += "\n    outColor = clamp(prev, 0.0, 1.0);\n";
++        case TevOp::CompR8Gt:
++        case TevOp::CompR8Eq:
++        case TevOp::CompGR16Gt:
++        case TevOp::CompGR16Eq:
++        case TevOp::CompBGR24Gt:
++        case TevOp::CompBGR24Eq: {
++            const std::string& x = vec ? a.text : colorA.text;
++            const std::string& y = vec ? b.text : colorB.text;
++            const auto packed = [&](const std::string& v) {
++                return k.op <= TevOp::CompR8Eq     ? "(" + v + ").r"
++                       : k.op <= TevOp::CompGR16Eq ? "dot((" + v + ").rg, vec2(1.0, 256.0))"
++                                                   : "dot(" + v + ", vec3(1.0, 256.0, 65536.0))";
++            };
++            const char* rel = (static_cast<unsigned>(k.op) & 1) ? " == " : " > ";
++            out = {"((" + packed(x) + rel + packed(y) + ") ? " + c.text + " : " + type + "(0.0)) + " + d.text, d.lo,
++                   d.hi + c.hi};
++            break;
++        }
++        case TevOp::CompRGB8Gt:
++        case TevOp::CompRGB8Eq: {
++            const bool eq = k.op == TevOp::CompRGB8Eq;
++            if (vec) {
++                out.text = "vec3(" + std::string(eq ? "equal" : "greaterThan") + "(" + a.text + ", " + b.text + ")) * " +
++                           c.text + " + " + d.text;
++            } else {
++                out.text = "((" + a.text + (eq ? " == " : " > ") + b.text + ") ? " + c.text + " : 0.0) + " + d.text;
++            }
++            out.lo = d.lo, out.hi = d.hi + c.hi;
++            break;
++        }
++        default:
++            ok = false;
++            out = Number(0.0f, vec);
++            break;
++        }
++        const float lo = k.clamp ? 0.0f : -1024.0f, hi = k.clamp ? 255.0f : 1023.0f;
++        if (out.lo < lo && out.hi > hi) {
++            out.text = "clamp(" + out.text + ", " + Float(lo) + ", " + Float(hi) + ")";
++        } else if (out.lo < lo) {
++            out.text = "max(" + out.text + ", " + Float(lo) + ")";
++        } else if (out.hi > hi) {
++            out.text = "min(" + out.text + ", " + Float(hi) + ")";
++        }
++        out.lo = std::clamp(out.lo, lo, hi);
++        out.hi = std::clamp(out.hi, lo, hi);
++        return out;
++    }
++
++    // one half of the alpha test; 1 when it always passes, 0 when it never does
++    static int HalfConstant(Compare comp, std::uint8_t ref) {
++        if (comp == Compare::Always || (comp == Compare::GEqual && ref == 0) || (comp == Compare::LEqual && ref == 255)) {
++            return 1;
++        }
++        if (comp == Compare::Never || (comp == Compare::Less && ref == 0) || (comp == Compare::Greater && ref == 255)) {
++            return 0;
++        }
++        return -1;
++    }
++    static std::string Half(Compare comp, std::uint8_t ref) {
++        static constexpr const char* kRel[8] = {"", " < ", " == ", " <= ", " > ", " != ", " >= ", ""};
++        const int known = HalfConstant(comp, ref);
++        return known >= 0 ? (known ? "true" : "false")
++                          : std::string("(tested") + kRel[static_cast<unsigned>(comp) & 7] + Num(ref) + ".0)";
++    }
++
++    std::string Run() {
++        if (config.stageCount < 1 || config.stageCount > 16 || config.texCoordCount > 8) {
++            return {};
++        }
++        const Generator plain{config};  // (what a stage samples, and the indirect stages: the same)
++        std::string s = R"(#version 460
++
++layout (std140, binding = 0) uniform TevBlock {
++    vec4 tevreg[4];
++    vec4 kcolor[4];
++    vec4 fogColor;   // (w: the destination alpha)
++    vec4 fogParams;  // A, C, B's magnitude, B's shift
++    ivec4 indMtx[6]; // the indirect matrices: two rows each, w the shift
++    vec4 regi[4];    // tevreg in whole numbers, -1024..1023
++    vec4 regw[4];    // and the low eight bits of each
++    vec4 konst[4];   // kcolor in whole numbers
++} tev;
++
++ivec2 tev_ind_scale(ivec2 v, int shift) { return shift >= 0 ? v >> shift : v << (-shift); }
++int tev_idot(ivec3 a, ivec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++float tev_low8(float v) { return v - floor(v * 0.00390625) * 256.0; }
++vec3 tev_low8(vec3 v) { return v - floor(v * 0.00390625) * 256.0; }
++
++layout (location = 0) in vec4 vColor0;
++layout (location = 1) in vec4 vColor1;
++layout (location = 0) out vec4 outColor;
++)";
++        for (unsigned n = 0; n < config.texCoordCount; ++n) {
++            s += "layout (location = " + Num(2 + n) + ") in vec3 vTexCoord" + Num(n) + ";\n";
++        }
++        bool samplerUsed[8] = {};
++        bool rasUsed[2] = {};
++        for (unsigned i = 0; i < config.stageCount; ++i) {
++            const TevStage& stage = config.stages[i];
++            if (plain.HasTexture(stage)) {
++                samplerUsed[stage.texMap] = true;
++            }
++            if (stage.channel == TevChannel::Color0 || stage.channel == TevChannel::Color1) {
++                rasUsed[stage.channel == TevChannel::Color1 ? 1 : 0] = true;
++            }
++        }
++        for (unsigned i = 0; i < config.indStageCount && i < 4; ++i) {
++            if (plain.HasIndStage(i)) {
++                samplerUsed[config.indStages[i].texMap & 7] = true;
++            }
++        }
++        for (unsigned m = 0; m < 8; ++m) {
++            if (samplerUsed[m]) {
++                s += "layout (binding = " + Num(m) + ") uniform sampler2D texMap" + Num(m) + ";\n";
++            }
++        }
++        s += "\nvoid main() {\n"
++             "    vec4 prev = tev.regi[0];\n"
++             "    vec4 reg0 = tev.regi[1];\n"
++             "    vec4 reg1 = tev.regi[2];\n"
++             "    vec4 reg2 = tev.regi[3];\n"
++             "    ivec2 tevcoord = ivec2(0);\n";
++        for (unsigned c = 0; c < 2; ++c) {
++            if (rasUsed[c]) {
++                s += "    vec4 ras" + Num(c) + " = round(vColor" + Num(c) + " * 255.0);\n";
++            }
++        }
++        for (unsigned i = 0; i < config.indStageCount && i < 4; ++i) {
++            if (plain.HasIndStage(i)) {
++                s += plain.IndirectSample(i);
++            }
++        }
++        for (unsigned i = 0; i < config.stageCount; ++i) {
++            const TevStage& stage = config.stages[i];
++            const std::string n = Num(i);
++            const TevCombiner& c = stage.color;
++            const TevCombiner& a = stage.alpha;
++            const bool textured = plain.HasTexture(stage);
++            s += "\n    // stage " + n + "\n";
++            if (textured && stage.ind != 0) {
++                s += plain.Indirect(stage, i);
++                s += "    sampled" + n + " = round(sampled" + n + " * 255.0);\n";
++            } else if (textured) {
++                const std::string tc = "vTexCoord" + Num(stage.texCoord);
++                s += "    vec4 sampled" + n + " = round(texture(texMap" + Num(stage.texMap) + ", " + tc + ".xy / " + tc +
++                     ".z) * 255.0);\n";
++            }
++            const Value ca = ColorArg(c.a, i, stage, textured, true), cb = ColorArg(c.b, i, stage, textured, true);
++            const Value color = Combine(c, ca, cb, ColorArg(c.c, i, stage, textured, true),
++                                        ColorArg(c.d, i, stage, textured, false), true, ca, cb, "c" + n, s);
++            const Value alphaValue =
++                Combine(a, AlphaArg(a.a, i, stage, textured, true), AlphaArg(a.b, i, stage, textured, true),
++                        AlphaArg(a.c, i, stage, textured, true), AlphaArg(a.d, i, stage, textured, false), false, ca, cb,
++                        "a" + n, s);
++            // (both read the registers as the stage found them)
++            s += "    vec3 color" + n + " = " + color.text + ";\n";
++            s += "    float alpha" + n + " = " + alphaValue.text + ";\n";
++            s += "    " + Generator::Reg(c.out) + ".rgb = color" + n + ";\n";
++            s += "    " + Generator::Reg(a.out) + ".a = alpha" + n + ";\n";
++            const auto held = [](const Value& v) { return v.lo >= 0.0f && v.hi <= 255.0f ? Held::Byte : Held::Wide; };
++            rgb[static_cast<unsigned>(c.out) & 3] = held(color);
++            alpha[static_cast<unsigned>(a.out) & 3] = held(alphaValue);
++        }
++        const std::string tested = alpha[0] == Held::Byte ? "prev.a" : "clamp(prev.a, 0.0, 255.0)";
++        const int h0 = HalfConstant(config.alphaComp0, config.alphaRef0);
++        const int h1 = HalfConstant(config.alphaComp1, config.alphaRef1);
++        const bool passes = (config.alphaOp == AlphaOp::And && h0 == 1 && h1 == 1) ||
++                            (config.alphaOp == AlphaOp::Or && (h0 == 1 || h1 == 1));
++        if (!passes) {
++            static constexpr const char* kOps[4] = {" && ", " || ", " != ", " == "};
++            s += "\n    float tested = " + tested + ";\n    if (!(" + Half(config.alphaComp0, config.alphaRef0) +
++                 kOps[static_cast<unsigned>(config.alphaOp) & 3] + Half(config.alphaComp1, config.alphaRef1) +
++                 ")) {\n        discard;\n    }\n";
++        }
++        s += "\n    vec4 pixel = clamp(prev * 0.00392156886, 0.0, 1.0);\n";
++        s += Generator::Fog(config, "pixel.rgb");
++        s += "    outColor = pixel;\n";
+         if (config.dstAlpha) {
+-            // (after the alpha test, which tested the TEV's alpha)
+             s += "    outColor.a = tev.fogColor.w;\n";
+         }
+         s += "}\n";
+@@ -452,9 +889,31 @@
+     return k;
+ }
+ 
+-std::string TevFragmentGlsl(const TevConfig& config) {
++std::string TevFragmentGlsl(const TevConfig& config, bool fast) {
++    if (fast) {
++        tev_detail::FastGenerator generator{config};
++        return generator.Run();
++    }
+     tev_detail::Generator generator{config};
+     return generator.Run();
+ }
+ 
++void AppendFastTevUniforms(std::vector<std::uint8_t>& block) {
++    if (block.size() < 128) {
++        return;
++    }
++    // tevreg[4] and kcolor[4] lead the block, each number over 255
++    float loaded[32], whole[48];
++    std::memcpy(loaded, block.data(), sizeof(loaded));
++    for (int i = 0; i < 16; ++i) {
++        const float v = std::nearbyint(loaded[i] * 255.0f);
++        whole[i] = v;
++        whole[16 + i] = v - std::floor(v / 256.0f) * 256.0f;
++        whole[32 + i] = std::nearbyint(loaded[16 + i] * 255.0f);
++    }
++    const std::size_t at = block.size();
++    block.resize(at + sizeof(whole));
++    std::memcpy(block.data() + at, whole, sizeof(whole));
++}
++
+ }  // namespace wiinx::gx
+--- a/src/platform/gpu/dk_gx_renderer_switch.cpp
++++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
+@@ -155,14 +155,29 @@
+ 
+ std::unordered_map<std::string, ShaderPair> g_shaderPairs;
+ 
++uint32_t graphics_options();  // (below)
++// (graphics option bit 21) the TEV in whole numbers held in floats: the same
++// colours in less than half the GPU instructions (tev.hpp, FastGenerator)
++bool fast_tev() { return (graphics_options() & 0x200000u) != 0; }
++// what the TEV shaders read: the state's block, and the fast ones' own after it
++void tev_uniforms(const State& state, std::vector<uint8_t>& block) {
++  state.TevUniforms(block);
++  if (fast_tev()) {
++    AppendFastTevUniforms(block);
++  }
++}
++
+ const ShaderPair& shaders_for(const VertexConfig& vertexConfig, const TevConfig& tev) {
+   std::string key = VertexConfigKey(vertexConfig);
+   key.push_back('|');
+   key += TevConfigKey(tev);
++  if (fast_tev()) {
++    key += "|fast";
++  }
+   auto [it, inserted] = g_shaderPairs.try_emplace(std::move(key));
+   if (inserted) {
+     const std::string vertexGlsl = XfVertexGlsl(vertexConfig);
+-    const std::string fragmentGlsl = TevFragmentGlsl(tev);
++    const std::string fragmentGlsl = TevFragmentGlsl(tev, fast_tev());
+     if (!vertexGlsl.empty() && !fragmentGlsl.empty()) {
+       it->second.vertex = shader(ShaderStage::Vertex, vertexGlsl.c_str());
+       it->second.fragment = shader(ShaderStage::Fragment, fragmentGlsl.c_str());
+@@ -189,6 +204,7 @@
+   uint64_t full = 0;
+   uint32_t checkedInvalidation = 0;
+   uint32_t fullFrame = ~0u;  // the frame it was last hashed whole in
++  uint32_t unchanged = 0;    // whole hashes in a row that found it as it was
+   // the custom picture for it (custom_textures.h), waited for while empty
+   std::string custom;
+   bool customWaiting = false, mipmapped = false;
+@@ -204,6 +220,12 @@
+ uint32_t graphics_options() { return WiinxPortMenuGraphicsOptions ? WiinxPortMenuGraphicsOptions() : 0u; }
+ // (fast texture checks) how long a checked texture is taken as unchanged
+ constexpr uint32_t kFastCheckFrames = 4;
++// (graphics option bit 20) a texture found unchanged this many frames running is
++// hashed whole every kSettledFrames-th frame only, each on a frame of its own; its
++// sampled hash (all of it up to 16 KB) still every frame. One that changes - a
++// movie, text the CPU draws - goes back to every frame at once. This game says its
++// textures changed before every model: 4.4 MB hashed a frame in a battle.
++constexpr uint32_t kSettledChecks = 8, kSettledFrames = 8;
+ 
+ // (diagnosis, per 60 frames) textures hashed whole after an invalidate, and
+ // the bytes that was
+@@ -522,10 +544,14 @@
+   };
+   // (hashed whole once a frame at most: a game that invalidates before every
+   // model had each texture hashed whole each time)
+-  if (!fast && slot && slot->checkedInvalidation != invalidation && slot->fullFrame != g_frame) {
++  const bool settled = (graphics_options() & 0x100000u) != 0 && slot && slot->unchanged >= kSettledChecks &&
++                       slot->contents == contents && g_frame - slot->fullFrame < 2 * kSettledFrames &&
++                       (g_frame + static_cast<uint32_t>(key >> 40)) % kSettledFrames != 0;
++  if (!fast && !settled && slot && slot->checkedInvalidation != invalidation && slot->fullFrame != g_frame) {
+     full = whole();
+     slot->fullFrame = g_frame;
+     if (slot->full == full) {
++      ++slot->unchanged;
+       slot->contents = contents;
+       slot->checkedInvalidation = invalidation;
+       slot->lastUsed = slot->checkedFrame = g_frame;
+@@ -583,6 +609,7 @@
+   slot->full = full;
+   slot->checkedInvalidation = invalidation;
+   slot->checkedFrame = slot->fullFrame = g_frame;
++  slot->unchanged = 0;
+   slot->custom.clear();
+   slot->customWaiting = false;
+   if (::custom_textures::Enabled()) {
+@@ -1586,7 +1613,9 @@
+     if (!(dirty & State::kDirtyShader) && &shaders_for(state.Vertex(), state.Tev()) != c.pair) {
+       ++g_stale[0];
+     }
+-    if (!(dirty & State::kDirtyTevUniforms) && state.TevUniforms() != g_tevUniforms.bytes) {
++    static std::vector<uint8_t> tevNow;
++    tev_uniforms(state, tevNow);
++    if (!(dirty & State::kDirtyTevUniforms) && tevNow != g_tevUniforms.bytes) {
+       ++g_stale[1];
+     }
+     if (!(dirty & State::kDirtyXfUniforms) && state.XfUniforms() != g_xfUniforms.bytes) {
+@@ -1623,7 +1652,7 @@
+   }
+   if (dirty & State::kDirtyTevUniforms) {
+     static std::vector<uint8_t> tevBlock;  // (reused: one allocation for the run)
+-    state.TevUniforms(tevBlock);
++    tev_uniforms(state, tevBlock);
+     bool bindIt = false;
+     const DkGpuAddr tevAddr = g_tevUniforms.update(cmd, tevBlock, bindIt);
+     if (!tevAddr) {
+--- /dev/null
++++ b/src/platform/gpu/gx_deferred.hpp
+@@ -0,0 +1,99 @@
++#pragma once
++
++// The draws of a batch whose vertices are converted later (gx_native_switch.cpp):
++// apart from it, so a host test can run them too.
++
++#include "wiinx/format/gx/command.hpp"
++#include "wiinx/format/gx/vertex_stream.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <vector>
++
++namespace dol::gx_native {
++
++// A draw whose vertices are converted later, by the draw pipe's thread: the
++// parser (the render thread) was the busy one in a crowded battle - 90% of it,
++// the pipe 45% - and the conversion of the vertex streams was a fifth of its
++// time (testing run 40, build 51). What the conversion reads is copied here
++// (the plan, the stream's records into the batch's arena) or lives in the
++// game's memory: the arrays' windows. The game is told the GPU has reached a
++// point only once the pipe has converted and drawn everything up to it (see
++// WiinxGxRenderReached), so the game does not reuse those arrays before then.
++struct DeferredDraw {
++  wiinx::gx::FusedSource fused;  // (records: set from the arena when converted)
++  uint32_t plan = 0;             // index in the batch's plans
++  size_t record = 0;             // where the stream's records start in the arena
++  uint32_t first = 0, count = 0;  // the draw's vertices in the batch
++};
++inline void convert_deferred(float* vertices, const std::vector<DeferredDraw>& list,
++                      const std::vector<wiinx::gx::ConversionPlan>& plans, const std::vector<uint8_t>& arena) {
++  for (const DeferredDraw& d : list) {
++    wiinx::gx::FusedSource source = d.fused;
++    source.records = arena.data() + d.record;
++    wiinx::gx::ConvertVerticesFused(plans[d.plan], source, d.count,
++                                    vertices + static_cast<size_t>(d.first) * wiinx::gx::kVertexFloats);
++  }
++}
++
++// The batch's vertices straight into the GPU's staging memory: the draws
++// converted later a chunk at a time through a buffer that stays in the cache,
++// the ones converted when parsed copied from the job's. Converting all of a
++// batch into the job's buffer first and copying that - megabytes a frame, out
++// of the cache by the time they were copied - was the draw pipe's largest
++// single cost after the deferral moved the conversion there (run 43).
++inline void fill_vertices(float* out, const std::vector<float>& converted, uint32_t count,
++                   const std::vector<DeferredDraw>& list, const std::vector<wiinx::gx::ConversionPlan>& plans,
++                   const std::vector<uint8_t>& arena) {
++  constexpr uint32_t kChunk = 96;  // vertices: 12 KB of floats, inside the L1 cache
++  alignas(64) static thread_local float chunk[kChunk * wiinx::gx::kVertexFloats];
++  constexpr size_t kVertexBytes = wiinx::gx::kVertexFloats * sizeof(float);
++  uint32_t at = 0;  // vertices written so far
++  for (const DeferredDraw& d : list) {
++    if (d.first > at) {  // (converted when parsed)
++      std::memcpy(out + static_cast<size_t>(at) * wiinx::gx::kVertexFloats,
++                  converted.data() + static_cast<size_t>(at) * wiinx::gx::kVertexFloats, (d.first - at) * kVertexBytes);
++    }
++    wiinx::gx::FusedSource source = d.fused;
++    for (uint32_t done = 0; done < d.count; done += kChunk) {
++      const uint32_t n = d.count - done < kChunk ? d.count - done : kChunk;
++      source.records = arena.data() + d.record + static_cast<size_t>(done) * d.fused.streamSize;
++      wiinx::gx::ConvertVerticesFused(plans[d.plan], source, n, chunk);
++      std::memcpy(out + static_cast<size_t>(d.first + done) * wiinx::gx::kVertexFloats, chunk, n * kVertexBytes);
++    }
++    at = d.first + d.count;
++  }
++  if (count > at) {
++    std::memcpy(out + static_cast<size_t>(at) * wiinx::gx::kVertexFloats,
++                converted.data() + static_cast<size_t>(at) * wiinx::gx::kVertexFloats, (count - at) * kVertexBytes);
++  }
++}
++
++// `d` (a fused draw) left for later as the batch's vertices from `first` on. A
++// draw that reads what the one before it read, straight after it, only makes
++// that one longer (Draw::epoch): a character is hundreds of strips of a few
++// vertices, and an entry each - its sources, its plan compared - cost more
++// than the vertices did.
++inline void defer_draw(const wiinx::gx::Draw& d, uint32_t first, std::vector<DeferredDraw>& list,
++                       std::vector<wiinx::gx::ConversionPlan>& plans, std::vector<uint8_t>& arena, uint32_t& epoch) {
++  const size_t record = arena.size(), bytes = d.fused->streamSize * d.count;
++  arena.insert(arena.end(), d.fused->records, d.fused->records + bytes);
++  if (d.epoch != 0 && d.epoch == epoch && !list.empty() && list.back().first + list.back().count == first) {
++    list.back().count += d.count;
++    return;
++  }
++  epoch = d.epoch;
++  if (plans.empty() || std::memcmp(&plans.back(), d.plan, sizeof(wiinx::gx::ConversionPlan)) != 0) {
++    plans.push_back(*d.plan);
++  }
++  DeferredDraw item;
++  item.fused = *d.fused;
++  item.plan = static_cast<uint32_t>(plans.size() - 1);
++  item.record = record;
++  item.first = first;
++  item.count = d.count;
++  list.push_back(item);
++}
++
++}  // namespace dol::gx_native
+--- a/src/platform/gpu/gx_native.h
++++ b/src/platform/gpu/gx_native.h
+@@ -73,6 +73,7 @@
+     uint32_t stalled = 0;  // bytes the command processor would not take
+     uint32_t alone = 0;    // strips and fans: drawn on their own
+     uint32_t split = 0;    // batches sent because the state changed under them
++    uint32_t vertices = 0; // the draws' vertices
+ };
+ // this frame's, and reset
+ Counts take_counts();
+--- a/src/platform/gpu/gx_native_switch.cpp
++++ b/src/platform/gpu/gx_native_switch.cpp
+@@ -6,6 +6,7 @@
+ #include "runtime_config.h"
+ #include "switch_layout.h"
+ 
++#include "gx_deferred.hpp"
+ #include "wiinx/format/gx/command.hpp"
+ #include "wiinx/format/gx/vertex_stream.hpp"
+ 
+@@ -158,63 +159,6 @@
+ // sees exactly the sequence the first used to. Anything else that touches the
+ // GPU - opening a pass, copying the EFB, presenting - first waits for the pipe
+ // to empty (pipe_drain), so nothing it does overlaps a draw.
+-// A draw whose vertices are converted later, by the draw pipe's thread: the
+-// parser (the render thread) was the busy one in a crowded battle - 90% of it,
+-// the pipe 45% - and the conversion of the vertex streams was a fifth of its
+-// time (testing run 40, build 51). What the conversion reads is copied here
+-// (the plan, the stream's records into the batch's arena) or lives in the
+-// game's memory: the arrays' windows. The game is told the GPU has reached a
+-// point only once the pipe has converted and drawn everything up to it (see
+-// WiinxGxRenderReached), so the game does not reuse those arrays before then.
+-struct DeferredDraw {
+-  wiinx::gx::FusedSource fused;  // (records: set from the arena when converted)
+-  uint32_t plan = 0;             // index in the batch's plans
+-  size_t record = 0;             // where the stream's records start in the arena
+-  uint32_t first = 0, count = 0;  // the draw's vertices in the batch
+-};
+-void convert_deferred(float* vertices, const std::vector<DeferredDraw>& list,
+-                      const std::vector<wiinx::gx::ConversionPlan>& plans, const std::vector<uint8_t>& arena) {
+-  for (const DeferredDraw& d : list) {
+-    wiinx::gx::FusedSource source = d.fused;
+-    source.records = arena.data() + d.record;
+-    wiinx::gx::ConvertVerticesFused(plans[d.plan], source, d.count,
+-                                    vertices + static_cast<size_t>(d.first) * wiinx::gx::kVertexFloats);
+-  }
+-}
+-
+-// The batch's vertices straight into the GPU's staging memory: the draws
+-// converted later a chunk at a time through a buffer that stays in the cache,
+-// the ones converted when parsed copied from the job's. Converting all of a
+-// batch into the job's buffer first and copying that - megabytes a frame, out
+-// of the cache by the time they were copied - was the draw pipe's largest
+-// single cost after the deferral moved the conversion there (run 43).
+-void fill_vertices(float* out, const std::vector<float>& converted, uint32_t count,
+-                   const std::vector<DeferredDraw>& list, const std::vector<wiinx::gx::ConversionPlan>& plans,
+-                   const std::vector<uint8_t>& arena) {
+-  constexpr uint32_t kChunk = 96;  // vertices: 12 KB of floats, inside the L1 cache
+-  alignas(64) static thread_local float chunk[kChunk * wiinx::gx::kVertexFloats];
+-  constexpr size_t kVertexBytes = wiinx::gx::kVertexFloats * sizeof(float);
+-  uint32_t at = 0;  // vertices written so far
+-  for (const DeferredDraw& d : list) {
+-    if (d.first > at) {  // (converted when parsed)
+-      std::memcpy(out + static_cast<size_t>(at) * wiinx::gx::kVertexFloats,
+-                  converted.data() + static_cast<size_t>(at) * wiinx::gx::kVertexFloats, (d.first - at) * kVertexBytes);
+-    }
+-    wiinx::gx::FusedSource source = d.fused;
+-    for (uint32_t done = 0; done < d.count; done += kChunk) {
+-      const uint32_t n = d.count - done < kChunk ? d.count - done : kChunk;
+-      source.records = arena.data() + d.record + static_cast<size_t>(done) * d.fused.streamSize;
+-      wiinx::gx::ConvertVerticesFused(plans[d.plan], source, n, chunk);
+-      std::memcpy(out + static_cast<size_t>(d.first + done) * wiinx::gx::kVertexFloats, chunk, n * kVertexBytes);
+-    }
+-    at = d.first + d.count;
+-  }
+-  if (count > at) {
+-    std::memcpy(out + static_cast<size_t>(at) * wiinx::gx::kVertexFloats,
+-                converted.data() + static_cast<size_t>(at) * wiinx::gx::kVertexFloats, (count - at) * kVertexBytes);
+-  }
+-}
+-
+ // (a file in the game's folder switches the deferral off: the way back if it
+ // ever draws wrong)
+ bool defer_enabled() {
+@@ -439,6 +383,7 @@
+     std::vector<DeferredDraw> deferred;                // draws not converted yet (DeferredDraw)
+     std::vector<wiinx::gx::ConversionPlan> plans;      // their plans, each kept once while it stays the same
+     std::vector<uint8_t> arena;                        // their streams' records
++    uint32_t epoch = 0;      // the last deferred draw's (Draw::epoch)
+     uint32_t count = 0;      // vertices
+     uint8_t primitive = 0;   // the list it draws as: triangles, lines or points
+     uint64_t generation = 0;
+@@ -598,6 +543,7 @@
+     batch.deferred.clear();
+     batch.plans.clear();
+     batch.arena.clear();
++    batch.epoch = 0;
+   }
+ 
+   // What split batches, by change (ChangeCause), counted flat until the
+@@ -680,18 +626,7 @@
+     }
+     size_t converted;
+     if (d.fused && d.plan && d.plan->stride != 0 && d.fused->records && !trace && defer_enabled()) {
+-      DeferredDraw item;
+-      item.fused = *d.fused;
+-      if (batch.plans.empty() || std::memcmp(&batch.plans.back(), d.plan, sizeof(wiinx::gx::ConversionPlan)) != 0) {
+-        batch.plans.push_back(*d.plan);
+-      }
+-      item.plan = static_cast<uint32_t>(batch.plans.size() - 1);
+-      item.record = batch.arena.size();
+-      item.first = batch.count;
+-      item.count = d.count;
+-      const size_t streamBytes = d.fused->streamSize * d.count;
+-      batch.arena.insert(batch.arena.end(), d.fused->records, d.fused->records + streamBytes);
+-      batch.deferred.push_back(item);
++      defer_draw(d, batch.count, batch.deferred, batch.plans, batch.arena, batch.epoch);
+       converted = d.count;
+     } else
+     converted =
+@@ -707,6 +642,7 @@
+     }
+     add_indices(d.primitive, batch.count, d.count);
+     batch.count += d.count;
++    counts.vertices += d.count;
+     batch.primitive = primitive;
+     batch.generation = state.Generation();
+   }
+@@ -1189,6 +1125,7 @@
+   total.stalled += c.stalled;
+   total.alone += c.alone;
+   total.split += c.split;
++  total.vertices += c.vertices;
+   if (++frames % 60 == 0) {
+     dk::log("gx-native: frame %u: last 60 frames %u draws in %u GPU draws, %u refused, %u dropped, %u bytes stalled",
+             frames, total.draws, total.batches, total.refused, total.dropped, total.stalled);
+@@ -1207,7 +1144,8 @@
+       *most = 0;
+     }
+     top[at] = '\0';
+-    dk::log("gx-native: apart: %u strips/fans (merged), %u splits:%s", total.alone, total.split, top);
++    dk::log("gx-native: apart: %u strips/fans (merged), %u vertices, %u splits:%s", total.alone, total.vertices,
++            total.split, top);
+     static uint64_t last = armGetSystemTick();
+     const uint64_t now = armGetSystemTick();
+     const uint64_t cp = g_timing.cp, gpu = g_timing.gpu;

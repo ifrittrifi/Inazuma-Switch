@@ -1,0 +1,10 @@
+# Bangun semua dari nol, simpan cache.
+name: full-build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/_build.yml
+    with: { cache: false, mode: penuh }

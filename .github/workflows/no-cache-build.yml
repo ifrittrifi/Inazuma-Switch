@@ -1,0 +1,10 @@
+# Hanya kompilasi yang berubah (pakai cache objek).
+name: no-cache-build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/_build.yml
+    with: { cache: true, mode: penuh }

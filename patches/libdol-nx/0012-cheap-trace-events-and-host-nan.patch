@@ -1,0 +1,227 @@
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -1819,6 +1819,22 @@
+ constexpr size_t kTraceRingText = 112;
+ char g_traceRing[kTraceRingSlots][kTraceRingText];
+ std::atomic<uint64_t> g_traceRingWrite{0};
++// An event whose text is made when the ring is dumped (patch 0012): five of
++// them per guest thread switch, formatted on the spot, were 3% of a battle's
++// game thread. Its slot in g_traceRing then starts with '\0'.
++struct TraceEvent {
++    uint64_t tick;
++    const char* format;  // "[%s] ... %u/%08X ...", up to three numbers
++    const char* who;
++    uint32_t values[3];
++};
++TraceEvent g_traceEvents[kTraceRingSlots];
++
++void SwitchTraceEvent(const char* format, const char* who, uint32_t a, uint32_t b, uint32_t c) noexcept {
++    const uint64_t slot = g_traceRingWrite.fetch_add(1, std::memory_order_relaxed) % kTraceRingSlots;
++    g_traceRing[slot][0] = '\0';
++    g_traceEvents[slot] = {armGetSystemTick(), format, who, {a, b, c}};
++}
+ 
+ void SwitchTraceRing(const char* text) noexcept {
+     if (text == nullptr) {
+@@ -1876,8 +1892,18 @@
+     };
+     for (uint64_t i = 0; i < count; ++i) {
+         const char* entry = g_traceRing[(first + i) % kTraceRingSlots];
++        char text[kTraceRingText];
+         if (entry[0] == '\0') {
+-            continue;
++            const TraceEvent event = g_traceEvents[(first + i) % kTraceRingSlots];
++            if (event.format == nullptr) {
++                continue;
++            }
++            const int stamp = std::snprintf(
++                text, sizeof(text), "%7llums ",
++                static_cast<unsigned long long>(armTicksToNs(event.tick - g_switchBootTick) / 1000000ull));
++            std::snprintf(text + stamp, sizeof(text) - static_cast<size_t>(stamp), event.format, event.who,
++                          event.values[0], event.values[1], event.values[2]);
++            entry = text;
+         }
+         char line[160];
+         const int length = std::snprintf(line, sizeof(line), "  [ring] %s\n", entry);
+--- a/src/cpu/fiber_manager.cpp
++++ b/src/cpu/fiber_manager.cpp
+@@ -5,7 +5,7 @@
+ #include <cstdio>
+ // Global scope: declared in a function it picks up the wrong linkage.
+ void SwitchBootLogExternal(const char* text) noexcept;
+-void SwitchTraceRing(const char* text) noexcept;
++void SwitchTraceEvent(const char* format, const char* who, uint32_t a, uint32_t b, uint32_t c) noexcept;
+ #endif
+ #include "memory.h"
+ #include "abi_bridge.h"
+@@ -503,12 +503,8 @@
+     // Check if we're already on the target fiber (e.g., switching to main thread
+     // when we're already on the scheduler fiber)
+ #if defined(__SWITCH__)
+-    {
+-        char trace[112];
+-        std::snprintf(trace, sizeof(trace), "[fib] switch to 0x%08X isCurrent=%d", guestThreadAddr,
+-                      HostContext::IsCurrent(fiberHandle) ? 1 : 0);
+-        SwitchTraceRing(trace);
+-    }
++    SwitchTraceEvent("[%s] switch to 0x%08X isCurrent=%u", "fib", guestThreadAddr,
++                     HostContext::IsCurrent(fiberHandle) ? 1u : 0u, 0);
+ #endif
+     if (HostContext::IsCurrent(fiberHandle)) {
+         // Already executing on the target host fiber. This is common for the
+--- a/src/cpu/include/isa/ppc_isa_float.h
++++ b/src/cpu/include/isa/ppc_isa_float.h
+@@ -517,6 +517,16 @@
+     return std::isnan(result) ? result : -result;
+ }
+ 
++// fnmadds and fnmsubs leave a NaN's sign alone.
++MKW_PPC_HOT_INLINE float PpcNegateUnlessNanInline(float value)
++{
++#if defined(WIINX_HOST_NAN)
++    return -value;
++#else
++    return std::isnan(value) ? value : -value;
++#endif
++}
++
+ MKW_PPC_HOT_INLINE double PpcFmaddsInline(double a, double c, double b)
+ {
+     return static_cast<double>(
+@@ -533,14 +543,14 @@
+ {
+     const float result = PpcForceSingleValueInline(
+         PpcAccurateSingleMaddIntermediateInline<false>(a, c, b));
+-    return static_cast<double>(std::isnan(result) ? result : -result);
++    return static_cast<double>(PpcNegateUnlessNanInline(result));
+ }
+ 
+ MKW_PPC_HOT_INLINE double PpcFnmsubsInline(double a, double c, double b)
+ {
+     const float result = PpcForceSingleValueInline(
+         PpcAccurateSingleMaddIntermediateInline<true>(a, c, b));
+-    return static_cast<double>(std::isnan(result) ? result : -result);
++    return static_cast<double>(PpcNegateUnlessNanInline(result));
+ }
+ 
+ #if defined(__aarch64__)
+@@ -552,8 +562,13 @@
+ // NaN operands even x86 is not: the winning operand depends on which FMA form / commuted
+ // operand order clang picked per call site, so this resolver's fixed first-operand priority is
+ // one of the answers a real x86 build can give, not a guaranteed match.
+-inline uint64_t PpcPairNanLaneBitsInline(PpcPairVec value)
++inline uint64_t PpcPairNanLaneBitsInline([[maybe_unused]] PpcPairVec value)
+ {
++#if defined(WIINX_HOST_NAN)
++    // (patch 0012) a game that never looks at a NaN's sign or payload takes the
++    // ones the host makes: no test after every paired operation
++    return 0;
++#endif
+     return vget_lane_u64(vreinterpret_u64_u32(vmvn_u32(vceq_f32(value, value))), 0);
+ }
+ 
+--- a/src/platform/os/os_message.cpp
++++ b/src/platform/os/os_message.cpp
+@@ -109,7 +109,7 @@
+ 
+ #if defined(__SWITCH__)
+ void SwitchBootLogExternal(const char* text) noexcept;
+-void SwitchTraceRing(const char* text) noexcept;
++void SwitchTraceEvent(const char* format, const char* who, uint32_t a, uint32_t b, uint32_t c) noexcept;
+ #endif
+ 
+ namespace {
+@@ -121,12 +121,7 @@
+                    Ready ready, Apply apply, uint32_t wakeOffset, uint32_t blockOffset)
+ {
+ #if defined(__SWITCH__)
+-    {
+-        char trace[112];
+-        std::snprintf(trace, sizeof(trace), "[msg] %s queue=0x%08X block=%d", who, queuePtr,
+-                      block ? 1 : 0);
+-        SwitchTraceRing(trace);
+-    }
++    SwitchTraceEvent("[msg] %s queue=0x%08X block=%u", who, queuePtr, block ? 1u : 0u, 0);
+ #endif
+     const int32_t irqState = OS__DisableInterrupts_801a65ac();
+ 
+@@ -158,11 +153,7 @@
+         // that never arrives. Log which queue each blocker sleeps on (and, in
+         // OS__SendMessage below, every queue that is posted to) so the missing
+         // sender is identifiable rather than guessed at.
+-        {
+-            char trace[112];
+-            std::snprintf(trace, sizeof(trace), "[msg] %s BLOCKS on queue=0x%08X", who, queuePtr);
+-            SwitchTraceRing(trace);
+-        }
++        SwitchTraceEvent("[msg] %s BLOCKS on queue=0x%08X", who, queuePtr, 0, 0);
+ #endif
+         cpu->gpr[3] = queuePtr + blockOffset;
+         OSSleepThread_HLE_801aa9b8(cpu);
+--- a/src/platform/os/os_scheduler.cpp
++++ b/src/platform/os/os_scheduler.cpp
+@@ -10,7 +10,7 @@
+ // linkage and fails to resolve at link time.
+ void SwitchBootLogExternal(const char* text) noexcept;
+ bool SwitchDevLoggingEnabled() noexcept;
+-void SwitchTraceRing(const char* text) noexcept;
++void SwitchTraceEvent(const char* format, const char* who, uint32_t a, uint32_t b, uint32_t c) noexcept;
+ void VI_HLE_PollRetraceIfDue(CpuContext* ctx);
+ uint32_t VI_HLE_DebugRetraceCount();
+ extern std::atomic<const char*> g_switchHostPhase;
+@@ -474,12 +474,7 @@
+ #if defined(__SWITCH__)
+     // Boot stops with pending set and nothing running: log which thread the
+     // scheduler picks and whether control ever comes back from the switch.
+-    {
+-        char trace[112];
+-        std::snprintf(trace, sizeof(trace), "[sel] prio=%u next=0x%08X running=0x%08X",
+-                      priorityLevel, nextThread, runningContext);
+-        SwitchTraceRing(trace);
+-    }
++    SwitchTraceEvent("[%s] prio=%u next=0x%08X running=0x%08X", "sel", priorityLevel, nextThread, runningContext);
+ #endif
+ 
+     // Remove thread from queue head
+@@ -510,11 +505,7 @@
+     SCHED_PHASE("sched select tail");
+ 
+ #if defined(__SWITCH__)
+-    {
+-        char trace[112];
+-        std::snprintf(trace, sizeof(trace), "[sel] about to switch to 0x%08X", nextThread);
+-        SwitchTraceRing(trace);
+-    }
++    SwitchTraceEvent("[%s] about to switch to 0x%08X", "sel", nextThread, 0, 0);
+ #endif
+ 
+     // Use fiber-based context switch if available
+--- a/src/platform/os/os_sleep.cpp
++++ b/src/platform/os/os_sleep.cpp
+@@ -393,7 +393,7 @@
+ // Puts the current thread to sleep on a specified wait queue.
+ #if defined(__SWITCH__)
+ void SwitchBootLogExternal(const char* text) noexcept;
+-void SwitchTraceRing(const char* text) noexcept;
++void SwitchTraceEvent(const char* format, const char* who, uint32_t a, uint32_t b, uint32_t c) noexcept;
+ #endif
+ 
+ #if defined(__SWITCH__)
+@@ -409,16 +409,7 @@
+     // Boot ends with every guest thread parked and the scheduler idling. Only
+     // one of those parks is a message queue, so log the queue each sleeper
+     // waits on to find where the main thread actually went.
+-    {
+-        // (formatted by hand: snprintf here, on every sleep, was a visible
+-        // share of a battle's game thread - testing run 12)
+-        char trace[] = "[sleep] queue=0x00000000";
+-        const uint32_t queue = ctx != nullptr ? ctx->gpr[3] : 0u;
+-        for (int i = 0; i < 8; ++i) {
+-            trace[sizeof(trace) - 2 - i] = "0123456789ABCDEF"[(queue >> (i * 4)) & 0xF];
+-        }
+-        SwitchTraceRing(trace);
+-    }
++    SwitchTraceEvent("[%s] queue=0x%08X", "sleep", ctx != nullptr ? ctx->gpr[3] : 0u, 0, 0);
+ #endif
+     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+     const uint32_t queuePtr = cpu->gpr[3];

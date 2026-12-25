@@ -1,0 +1,37 @@
+# Inazuma-Switch
+
+Port Inazuma Eleven GO Strikers 2013 Xtreme (Wii, `S5SJHX`, ENG 2.0) ke Nintendo Switch lewat rekompilasi statis.
+**Repo ini harus tetap private: berisi kode game.**
+
+Status: kode game dan mod sudah disatukan dan dipetakan. NRO belum pernah dibangun.
+
+## Workflow (semua manual)
+
+| Nama | Guna |
+|---|---|
+| `translate` | terjemahkan kode saja, untuk memeriksa |
+| `full-build` | bangun NRO dari nol |
+| `no-cache-build` | bangun NRO, hanya yang berubah |
+| `simulasi` | jalankan hasil build di server (tanpa gambar); perlu data dari `tools/kirim_data.sh` |
+
+## Kartu SD
+
+```
+sdmc:/switch/Inazuma-Switch/
+├── Inazuma-Switch.nro
+├── system/          (dari artifact build)
+└── disc/            (sys/ dan files/ hasil ekstrak ISO)
+```
+
+## Fakta game
+
+- SDK RVL 23 Agu 2010, NW4R 22 Des 2009, video Mobiclip (`.mo`), IOS56. Versi SDK sama dengan basara-3-nx.
+- `files/InazumaWii.elf` di disc masih punya tabel simbol: 13.691 fungsi bernama.
+- `main.dol` ENG berbeda dari ELF: 21 kata kode, loader Kamek, dan dua gua kode di `.rodata` (`804B1F50`, `804B20B0`).
+- `CustomCode.bin` (Kamek v2) disatukan sebelum penerjemahan oleh `tools/gabung_mod.py`, di `809D7DC0`; arena MEM1 dimulai di `809E1DA0`.
+
+## Asal
+
+- Toolkit: [nx-mod/libdol-nx](https://github.com/nx-mod/libdol-nx), libwii-nx.
+- `patches/`, `sim/pcrun.cpp`, `tools/build-uam.sh` dan pola `port/native/`: [aryajf/basara-3-nx](https://github.com/aryajf/basara-3-nx) (GPL-3.0-or-later).
+- Metode simulasi dan workflow: ifrittrifi/Rune-Frontier.

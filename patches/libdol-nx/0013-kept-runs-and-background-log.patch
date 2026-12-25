@@ -1,0 +1,1351 @@
+--- a/src/platform/gpu/dk_device_switch.cpp
++++ b/src/platform/gpu/dk_device_switch.cpp
+@@ -125,6 +125,8 @@
+ }
+ 
+ bool initialize() {
++  if (g.device)
++    return g.commands != nullptr;  // (a second device would take the queue from the first)
+   DkDeviceMaker device_maker;
+   DkQueueMaker queue_maker;
+   DkCmdBufMaker command_maker;
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -1206,10 +1206,69 @@
+     }
+ }
+ 
++// (a game native, weak) true: lines logged after the first minute reach the card
++// from a thread of their own, twice a second
++extern "C" bool WiinxLogInBackground() __attribute__((weak));
++
++std::mutex g_durableMutex;      // the lines waiting
++std::string g_durablePending;
++std::atomic<bool> g_logThreadRunning{false};
++
++// The lines waiting and then `line`, into the file.
++void SwitchWriteDurable(std::string_view line, bool flush, bool sync) {
++    static std::mutex fileMutex;
++    std::lock_guard<std::mutex> fileLock(fileMutex);
++    // Opened once, buffered, and flushed at most four times a second - or
++    // at once for a line a crash or hang is read by. Opening and closing
++    // the file for every line stalled the game thread each second as the
++    // stats came out, and a flush per line was still 4% of the frame (each
++    // one a write to the card).
++    static FILE* file = [] {
++        FILE* f = std::fopen(WIINX_GAME_PATH("logs/boot.log"), "a");
++        if (f) {
++            std::setvbuf(f, nullptr, _IOFBF, 64 * 1024);
++        }
++        return f;
++    }();
++    std::string waiting;
++    {
++        std::lock_guard<std::mutex> lock(g_durableMutex);
++        waiting.swap(g_durablePending);
++    }
++    if (!file) {
++        return;
++    }
++    std::fwrite(waiting.data(), 1, waiting.size(), file);
++    std::fwrite(line.data(), 1, line.size(), file);
++    static bool dirty = false;
++    dirty = dirty || !waiting.empty() || !line.empty();
++    const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                             std::chrono::steady_clock::now() - g_switchBootStart)
++                             .count();
++    // Every line during the first minute: a boot that dies in its
++    // first seconds otherwise leaves an empty boot.log (the buffer
++    // went down with the process).
++    static long long lastFlush = 0;
++    if (dirty && (flush || ms - lastFlush >= 250)) {
++        std::fflush(file);
++        lastFlush = ms;
++    }
++    // And committed every two seconds: a flush only hands the bytes to
++    // the card's file system, which kept the file's length from its
++    // last commit when the title was closed from the HOME menu - a
++    // boot.log cut at 5 s of a 60 s run (basara2-nx, testing run 7).
++    static long long lastSync = 0;
++    if (dirty && (sync || ms - lastSync >= 2000)) {
++        std::fflush(file);
++        fsync(fileno(file));
++        lastSync = ms;
++        dirty = false;
++    }
++}
++
+ void SwitchDurableLog(std::string_view text) noexcept {
+-    static std::mutex durableMutex;
+     try {
+-        std::lock_guard<std::mutex> lock(durableMutex);
++        std::unique_lock<std::mutex> lock(g_durableMutex);
+         // Timestamps are what calibrate the loading bar: real stage
+         // durations, rather than guessed weights that jump.
+         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+@@ -1226,43 +1285,58 @@
+             sendto(g_netLogSocket, line.data(), line.size(), 0,
+                    reinterpret_cast<const sockaddr*>(&g_netLogAddr), sizeof(g_netLogAddr));
+         }
+-        // Opened once, buffered, and flushed at most four times a second - or
+-        // at once for a line a crash or hang is read by. Opening and closing
+-        // the file for every line stalled the game thread each second as the
+-        // stats came out, and a flush per line was still 4% of the frame (each
+-        // one a write to the card).
+-        static FILE* file = [] {
+-            FILE* f = std::fopen(WIINX_GAME_PATH("logs/boot.log"), "a");
+-            if (f) {
+-                std::setvbuf(f, nullptr, _IOFBF, 64 * 1024);
+-            }
+-            return f;
+-        }();
+-        if (file) {
+-            std::fwrite(line.data(), 1, line.size(), file);
+-            static long long lastFlush = 0;
+-            const bool urgent = text.find("[exit]") != std::string_view::npos ||
+-                                text.find("fatal") != std::string_view::npos ||
+-                                text.find("[wd]") != std::string_view::npos ||
+-                                text.find("crash") != std::string_view::npos;
+-            // Every line during the first minute: a boot that dies in its
+-            // first seconds otherwise leaves an empty boot.log (the buffer
+-            // went down with the process).
+-            if (urgent || ms < 60000 || ms - lastFlush >= 250) {
+-                std::fflush(file);
+-                lastFlush = ms;
+-            }
+-            // And committed every two seconds: a flush only hands the bytes to
+-            // the card's file system, which kept the file's length from its
+-            // last commit when the title was closed from the HOME menu - a
+-            // boot.log cut at 5 s of a 60 s run (basara2-nx, testing run 7).
+-            static long long lastSync = 0;
+-            if (urgent || ms - lastSync >= 2000) {
+-                std::fflush(file);
+-                fsync(fileno(file));
+-                lastSync = ms;
+-            }
++        const bool urgent = text.find("[exit]") != std::string_view::npos ||
++                            text.find("fatal") != std::string_view::npos ||
++                            text.find("[wd]") != std::string_view::npos ||
++                            text.find("crash") != std::string_view::npos;
++        // After the first minute another thread writes the lines: a commit to the
++        // card takes tens of milliseconds, and it was the game's thread that waited
++        // for it whenever a button was pressed.
++        if (!urgent && ms >= 60000 && g_logThreadRunning.load(std::memory_order_acquire) &&
++            g_durablePending.size() < 256 * 1024) {
++            g_durablePending += line;
++            return;
++        }
++        lock.unlock();
++        SwitchWriteDurable(line, urgent || ms < 60000, urgent);
++    } catch (...) {
++    }
++}
++
++// The thread that writes what others logged. Not the watchdog: its safe point
++// every 2 ms is what lets the game's interrupts in, and the card is slower.
++Thread g_logThread;
++alignas(0x1000) uint8_t g_logThreadStack[0x8000];
++
++void SwitchLogThreadMain(void*) {
++    while (g_logThreadRunning.load(std::memory_order_acquire)) {
++        svcSleepThread(500000000LL);
++        try {
++            SwitchWriteDurable({}, false, false);
++        } catch (...) {
+         }
++    }
++}
++
++void StartSwitchLogThread() noexcept {
++    if (!WiinxLogInBackground || !WiinxLogInBackground()) {
++        return;
++    }
++    g_logThreadRunning.store(true, std::memory_order_release);
++    if (R_FAILED(threadCreate(&g_logThread, SwitchLogThreadMain, nullptr, g_logThreadStack, sizeof(g_logThreadStack), 0x30, 1)) ||
++        R_FAILED(threadStart(&g_logThread))) {
++        g_logThreadRunning.store(false, std::memory_order_release);
++    }
++}
++
++// Before the process ends: a thread left running faults once the heap is gone.
++void StopSwitchLogThread() noexcept {
++    if (g_logThreadRunning.exchange(false, std::memory_order_acq_rel) && threadGetCurHandle() != g_logThread.handle) {
++        threadWaitForExit(&g_logThread);
++        threadClose(&g_logThread);
++    }
++    try {
++        SwitchWriteDurable({}, true, true);
+     } catch (...) {
+     }
+ }
+@@ -1734,6 +1808,7 @@
+         SwitchDurableLog(line);
+     }
+     StopSwitchWatchdog();
++    StopSwitchLogThread();
+ #endif
+     // End-of-run guest memory report. This runs before the fatal-report check
+     // below because the counters describe the whole session and are just as
+@@ -2545,6 +2620,7 @@
+     }
+     SwitchNetLogInit();
+     StartSwitchWatchdog();
++    StartSwitchLogThread();
+     if (WiinxBootMenu != nullptr && WiinxBootMenu() != 0) {
+         SwitchBootLogExternal("[boot] exit chosen in the start menu");
+         return 0;
+--- a/src/format/gx/command.cpp
++++ b/src/format/gx/command.cpp
+@@ -215,6 +215,78 @@
+     return layout;
+ }
+ 
++// Everything a run of draws from `table` shares, worked out before the first of
++// them (what RunDraw does at the first, for the ones after it): false when an
++// array is not in memory as far as an index can name.
++bool CommandProcessor::PrimeRun(std::uint8_t table) {
++    if (mRepeat && mRepeatDraw.table == table && mRunLayout != 0) {
++        return true;
++    }
++    const Layout& layout = LayoutOf(table);
++    if (!mFusedConversion || !layout.valid || !layout.indexed || layout.plan.stride == 0 || !mMemory) {
++        return false;
++    }
++    std::array<const std::uint8_t*, VaCount> bases{};
++    std::uint64_t hash = (static_cast<std::uint64_t>(mVcdHi) << 32 | mVcdLo) * 0x9E3779B97F4A7C15ull;
++    const auto mix = [&hash](std::uint64_t v) {
++        hash = (hash ^ (hash >> 29) ^ v) * 0xBF58476D1CE4E5B9ull;
++    };
++    mix(static_cast<std::uint64_t>(mVatA[table]) << 32 | mVatB[table]);
++    mix(static_cast<std::uint64_t>(mVatC[table]) << 32 | table);
++    for (unsigned i = 0; i < layout.count; ++i) {
++        const LayoutAttr& a = layout.attrs[i];
++        if (a.type == kDirect) {
++            continue;
++        }
++        const std::uint32_t array = a.attr - VaPos;
++        const std::uint32_t address = mArrayBase[array];
++        const std::uint32_t all = (a.type == kIndex8 ? 0xFFu : 0xFFFFu) * mArrayStride[array] + a.size;
++        if (mWindowAddress[array] != address || mWindowAsked[array] < all) {
++            const std::uint8_t* window = mMemory(address, all);
++            if (window || mWindowAddress[array] != address) {
++                mWindow[array] = window;
++                mWindowLength[array] = window ? all : 0;
++            }
++            mWindowAddress[array] = address;
++            mWindowAsked[array] = all;
++        }
++        if (!mWindow[array] || all > mWindowLength[array]) {
++            return false;
++        }
++        bases[i] = mWindow[array];
++        mix(static_cast<std::uint64_t>(address) << 32 | mArrayStride[array] << 8 | a.attr);
++    }
++    for (unsigned i = 0; i < layout.plan.count; ++i) {
++        if (layout.stepAttr[i] == 0xFF) {
++            return false;
++        }
++    }
++    mFused.streamSize = layout.streamSize;
++    mFused.records = nullptr;
++    for (unsigned i = 0; i < layout.plan.count; ++i) {
++        const unsigned k = layout.stepAttr[i];
++        const LayoutAttr& a = layout.attrs[k];
++        mFused.offset[i] = a.offset;
++        if (a.type == kDirect) {
++            mFused.kind[i] = 0;
++        } else {
++            mFused.kind[i] = a.type == kIndex8 ? 1 : 2;
++            mFused.base[i] = bases[k];
++            mFused.stride[i] = mArrayStride[a.attr - VaPos];
++        }
++    }
++    mEpoch = mEpoch == 0xFFFFFFFFu ? 1 : mEpoch + 1;
++    mRepeatDraw = Draw{};
++    mRepeatDraw.table = table;
++    mRepeatDraw.format = mFormats[table];
++    mRepeatDraw.plan = &layout.plan;
++    mRepeatDraw.fused = &mFused;
++    mRepeatDraw.epoch = mEpoch;
++    mRepeat = true;
++    mRunLayout = hash | 1;  // (never 0: 0 is a run primed by its first draw)
++    return true;
++}
++
+ bool CommandProcessor::RunDraw(std::uint8_t cmd, const std::uint8_t* data, std::size_t size, std::size_t& pos) {
+     if (size - pos < 2) {
+         return false;
+@@ -352,6 +424,7 @@
+             if (whole) {
+                 mRepeatDraw = draw;
+                 mRepeat = true;
++                mRunLayout = 0;
+             }
+             if (mDraw) {
+                 mDraw(draw);
+@@ -397,18 +470,34 @@
+ 
+ std::size_t CommandProcessor::Run(const std::uint8_t* data, std::size_t size) {
+     std::size_t pos = 0;
++    int run = -1;  // the table of the run being read
+     while (pos < size) {
+         const std::size_t start = pos;
+         const std::uint8_t cmd = data[pos++];
+         if (cmd >= 0x80 && cmd <= 0xBF) {
++            if (mInList && mRunHook && run != (cmd & 7)) {
++                run = cmd & 7;
++                if (PrimeRun(static_cast<std::uint8_t>(run))) {
++                    const std::size_t drawn = mRunHook(
++                        DrawRun{data + start, data + size, static_cast<std::uint8_t>(run), mRunLayout, mRepeatDraw.plan, &mFused});
++                    if (drawn != 0) {
++                        pos = start + drawn;
++                        run = -1;
++                        continue;
++                    }
++                }
++            }
+             if (!RunDraw(cmd, data, size, pos)) {
+                 return start;
+             }
+             continue;
+         }
++        if (cmd == 0x00) {
++            continue;
++        }
++        run = -1;
+         switch (cmd) {
+-        case 0x00:
+-        case 0x48: break;
++        case 0x48: ++mVertexInvalidations; break;
+         case 0x08:
+             if (size - pos < 5) {
+                 return start;
+@@ -459,7 +548,7 @@
+             const std::uint8_t* list = mMemory ? mMemory(address, bytes) : nullptr;
+             if (list && mDepth < kMaxDepth) {
+                 ++mDepth;
+-                Run(list, bytes);
++                RunList(list, bytes);
+                 --mDepth;
+             }
+             break;
+--- a/src/format/gx/vertex_stream.cpp
++++ b/src/format/gx/vertex_stream.cpp
+@@ -176,6 +176,12 @@
+ 
+ }  // namespace
+ 
++std::size_t ConversionStepBytes(const ConversionStep& step) {
++    return step.kind == kComp    ? static_cast<std::size_t>(step.comp) * step.keep
++           : step.kind == kColor ? ColorSize(static_cast<ColorType>(step.type))
++                                 : 1;
++}
++
+ ConversionPlan PrepareConversion(const VertexFormat& format) {
+     ConversionPlan plan;
+     std::size_t stride = 0;
+--- a/src/platform/gpu/dk.h
++++ b/src/platform/gpu/dk.h
+@@ -203,6 +203,20 @@
+ bool draw_filled(const wiinx::gx::State& state, uint8_t gxPrimitive, uint32_t count, uint32_t width, uint32_t height,
+                  const wiinx::gx::CommandProcessor::Memory& memory, const uint32_t* indices, uint32_t indexCount,
+                  const std::function<void(float*)>& fill);
++// A batch in parts, one GPU draw each, all with the one state: its own indices
++// `first` .. `first` + `indexCount`, or (indices set) vertices and 32-bit
++// indices that already lie in the GPU's memory.
++struct Segment {
++  Allocation vertices, indices;
++  uint32_t vertexCount = 0;
++  uint32_t first = 0, indexCount = 0;
++};
++// The memory those lie in: one buffer, made by the first call, the backend's
++// until it shuts down.
++Buffer gx_kept_memory(uint32_t size);
++bool draw_segments(const wiinx::gx::State& state, uint8_t gxPrimitive, uint32_t count, uint32_t width, uint32_t height,
++                   const wiinx::gx::CommandProcessor::Memory& memory, const uint32_t* indices, uint32_t indexCount,
++                   const std::function<void(float*)>& fill, const Segment* segments, uint32_t segmentCount);
+ bool draw_converted(const wiinx::gx::State& state, uint8_t gxPrimitive, const float* vertices, uint32_t count,
+                     uint32_t width, uint32_t height, const wiinx::gx::CommandProcessor::Memory& memory,
+                     const uint32_t* indices = nullptr, uint32_t indexCount = 0);
+--- a/src/platform/gpu/dk_gx_renderer_switch.cpp
++++ b/src/platform/gpu/dk_gx_renderer_switch.cpp
+@@ -1282,7 +1282,18 @@
+   return true;
+ }
+ 
++Buffer g_keptMemory;
++Buffer gx_kept_memory(uint32_t size) {
++  if (!g_keptMemory.block) {
++    g_keptMemory = create_buffer(size);
++  }
++  return g_keptMemory;
++}
++
+ void shutdown_gx() {
++  if (g_keptMemory.block) {
++    destroy(g_keptMemory);
++  }
+   for (auto& [key, cached] : g_textures) {
+     destroy(cached->view);
+     destroy(cached->texture);
+@@ -1581,7 +1592,7 @@
+ // draw of `count` vertices already converted into `vertices`.
+ bool draw_staged(const State& state, DkPrimitive primitive, Allocation vertices, uint32_t count, uint32_t width,
+                  uint32_t height, const CommandProcessor::Memory& memory, const Draw& draw, Allocation indices = {},
+-                 uint32_t indexCount = 0) {
++                 uint32_t indexCount = 0, const Segment* more = nullptr, uint32_t moreCount = 0) {
+   const uint32_t vertexBytes = count * static_cast<uint32_t>(kVertexFloats * sizeof(float));
+   // Only what changed since the last draw is redone (State::TakeDirty): a menu
+   // makes thousands of draws a frame, most of them a new matrix and nothing
+@@ -1755,6 +1766,21 @@
+     const uint32_t idxCount = dkCmdBufEndCaptureCmds(cap);
+     dkCmdBufReplayCmds(cmd, idxWords, idxCount);
+     dkCmdBufDrawIndexed(cmd, primitive, indexCount, 1, 0, 0, 0);
++    // (the batch's other parts: the same state, other vertices)
++    DkGpuAddr bound = vertices.gpu();
++    for (uint32_t i = 0; i < moreCount; ++i) {
++      const Segment& s = more[i];
++      uint32_t words[32];
++      dkCmdBufBeginCaptureCmds(cap, words, 32);
++      if (s.vertices.gpu() != bound) {
++        bound = s.vertices.gpu();
++        dkCmdBufBindVtxBuffer(cap, 0, bound, s.vertices.size);
++      }
++      dkCmdBufBindIdxBuffer(cap, DkIdxFormat_Uint32, s.indices.gpu());
++      const uint32_t wordCount = dkCmdBufEndCaptureCmds(cap);
++      dkCmdBufReplayCmds(cmd, words, wordCount);
++      dkCmdBufDrawIndexed(cmd, primitive, s.indexCount, 1, 0, 0, 0);
++    }
+   } else {
+     dkCmdBufDraw(cmd, primitive, count, 1, 0, 0);
+   }
+@@ -1971,6 +1997,42 @@
+   return draw_staged(state, primitive, staged, count, width, height, memory, draw, stagedIndices, indexCount);
+ }
+ 
++bool draw_segments(const State& state, uint8_t gxPrimitive, uint32_t count, uint32_t width, uint32_t height,
++                   const CommandProcessor::Memory& memory, const uint32_t* indices, uint32_t indexCount,
++                   const std::function<void(float*)>& fill, const Segment* segments, uint32_t segmentCount) {
++  DkPrimitive primitive;
++  if (segmentCount == 0 || !primitive_of(gxPrimitive, &primitive)) {
++    return false;
++  }
++  Allocation staged, stagedIndices;
++  if (indexCount != 0) {
++    staged = stage(count * static_cast<uint32_t>(kVertexFloats * sizeof(float)), 16);
++    stagedIndices = stage(indexCount * 4u, 16);
++    if (!staged || !stagedIndices) {
++      return false;
++    }
++    fill(static_cast<float*>(staged.cpu()));
++    std::memcpy(stagedIndices.cpu(), indices, indexCount * 4u);
++  }
++  // each part with where its vertices and indices are
++  static std::vector<Segment> parts;  // (the draw pipe's thread alone)
++  parts.assign(segments, segments + segmentCount);
++  for (Segment& s : parts) {
++    if (!s.indices) {
++      s.vertices = staged;
++      s.vertexCount = count;
++      s.indices = stagedIndices;
++      s.indices.offset += s.first * 4u;
++      s.indices.size = s.indexCount * 4u;
++    }
++  }
++  Draw draw;
++  draw.primitive = gxPrimitive;
++  draw.count = static_cast<uint16_t>(parts[0].vertexCount > 0xFFFF ? 0xFFFF : parts[0].vertexCount);
++  return draw_staged(state, primitive, parts[0].vertices, parts[0].vertexCount, width, height, memory, draw,
++                     parts[0].indices, parts[0].indexCount, parts.data() + 1, segmentCount - 1);
++}
++
+ bool draw_converted(const State& state, uint8_t gxPrimitive, const float* vertices, uint32_t count, uint32_t width,
+                     uint32_t height, const CommandProcessor::Memory& memory, const uint32_t* indices,
+                     uint32_t indexCount) {
+--- a/src/platform/gpu/gx_deferred.hpp
++++ b/src/platform/gpu/gx_deferred.hpp
+@@ -96,4 +96,68 @@
+   list.push_back(item);
+ }
+ 
++// `n` vertices from `base` as `primitive`, appended to the list its kind draws
++// as (triangles, lines, points). Written through a pointer into room made once:
++// an insert of a braced list per triangle was a call to memmove each (2% of the
++// render thread, run 25).
++inline void append_indices(std::vector<uint32_t>& out, uint8_t primitive, uint32_t base, uint32_t n) {
++  const size_t at = out.size();
++  size_t room = 0;
++  switch (primitive & 0xF8) {
++  case 0x80: case 0x88: room = static_cast<size_t>(n / 4) * 6; break;
++  case 0x90: room = static_cast<size_t>(n / 3) * 3; break;
++  case 0x98: case 0xA0: room = n >= 2 ? static_cast<size_t>(n - 2) * 3 : 0; break;
++  case 0xA8: room = static_cast<size_t>(n / 2) * 2; break;
++  case 0xB0: room = n >= 1 ? static_cast<size_t>(n - 1) * 2 : 0; break;
++  default: room = n; break;
++  }
++  if (room == 0) {
++    return;
++  }
++  out.resize(at + room);
++  uint32_t* w = out.data() + at;
++  switch (primitive & 0xF8) {
++  case 0x80: case 0x88:  // quads: (0 1 2) (0 2 3)
++    for (uint32_t q = 0; q + 3 < n; q += 4, w += 6) {
++      w[0] = base + q, w[1] = base + q + 1, w[2] = base + q + 2;
++      w[3] = base + q, w[4] = base + q + 2, w[5] = base + q + 3;
++    }
++    break;
++  case 0x90:
++    for (uint32_t i = 0; i + 2 < n; i += 3, w += 3) {
++      w[0] = base + i, w[1] = base + i + 1, w[2] = base + i + 2;
++    }
++    break;
++  case 0x98:  // strip: every other triangle turned back, as the hardware winds it
++    for (uint32_t i = 0; i + 2 < n; ++i, w += 3) {
++      if (i & 1) {
++        w[0] = base + i + 1, w[1] = base + i, w[2] = base + i + 2;
++      } else {
++        w[0] = base + i, w[1] = base + i + 1, w[2] = base + i + 2;
++      }
++    }
++    break;
++  case 0xA0:  // fan
++    for (uint32_t i = 1; i + 1 < n; ++i, w += 3) {
++      w[0] = base, w[1] = base + i, w[2] = base + i + 1;
++    }
++    break;
++  case 0xA8:
++    for (uint32_t i = 0; i + 1 < n; i += 2, w += 2) {
++      w[0] = base + i, w[1] = base + i + 1;
++    }
++    break;
++  case 0xB0:  // line strip
++    for (uint32_t i = 0; i + 1 < n; ++i, w += 2) {
++      w[0] = base + i, w[1] = base + i + 1;
++    }
++    break;
++  default:  // points
++    for (uint32_t i = 0; i < n; ++i) {
++      w[i] = base + i;
++    }
++    break;
++  }
++}
++
+ }  // namespace dol::gx_native
+--- /dev/null
++++ b/src/platform/gpu/gx_kept.hpp
+@@ -0,0 +1,402 @@
++#pragma once
++
++// Runs of draws whose vertices stay the same, kept in the GPU's memory
++// (gx_native_switch.cpp, graphics option bit 22): apart from the renderer, so a
++// host test can run them too.
++//
++// A battle in Sengoku Basara 3 Utage is 27,000 strips and 120,000 vertices a
++// frame, read out of the same display lists and the same arrays every frame:
++// the models do not change, the matrices they are drawn with do (they are
++// skinned by the hardware, a matrix index per vertex). Reading and converting
++// them again took the parser 9 ms and the draw pipe 22 ms of every frame, and
++// the game waited for both (testing run 15). So a run - the draws that follow
++// one another in a display list, all from one vertex table - seen unchanged in
++// three frames is converted once, into memory that stays, and from then on is
++// one entry looked up.
++//
++// Nothing is taken on trust: what a run was made from (its bytes in the list
++// and every part of an array its indices name) is hashed again each frame it is
++// drawn in, a kilobyte once however many runs read it. Memory that changed is
++// read the usual way from that draw on, and only tried again later.
++
++#include "gx_deferred.hpp"
++
++#ifndef XXH_INLINE_ALL
++#define XXH_INLINE_ALL  // (as the renderer: nothing links an xxHash library)
++#endif
++#include <xxhash.h>
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <memory>
++#include <unordered_map>
++#include <vector>
++
++namespace dol::gx_native {
++
++class KeptRuns {
++ public:
++  static constexpr size_t kVertexBytes = wiinx::gx::kVertexFloats * sizeof(float);
++  // a run shorter than this goes on being merged with its neighbours
++  static constexpr uint32_t kFewest = 48;
++  // vertices made in one frame at most: a scene's first frames share the work
++  static constexpr uint32_t kPerFrame = 12000;
++
++  struct Mesh {
++    uint32_t vertexOffset = 0, indexOffset = 0;  // bytes, in the memory given
++    uint32_t vertices = 0, indices = 0;          // what is stored
++    uint32_t draws = 0, drawn = 0;               // what it stands for: draws, and their vertices
++    uint32_t bytes = 0;                          // of the list
++  };
++  struct Stats {
++    uint32_t hits = 0, hitVertices = 0, misses = 0, built = 0, changed = 0, blocks = 0, refused = 0;
++  };
++
++  // `memory`: `size` bytes the GPU reads, written by the CPU; nothing in it
++  // moves or is written over until reset().
++  void SetMemory(uint8_t* memory, uint32_t size) {
++    mMemory = memory;
++    mSize = size;
++    mUsed = 0;
++  }
++  uint32_t used() const { return mUsed; }
++  size_t entries() const { return mEntries.size(); }
++  // no room was left for a run worth keeping
++  bool full() const { return mFull; }
++
++  // Everything forgotten and the memory written from its start again: only once
++  // the GPU has drawn all that was handed out.
++  void reset() {
++    mEntries.clear();
++    mBlocks.clear();
++    mUsed = 0;
++    mFull = false;
++  }
++
++  // a new frame
++  void frame() {
++    ++mFrame;
++    ++mCheck;
++    mMade = 0;
++    if (mFrame % 1024 == 0) {
++      for (auto it = mEntries.begin(); it != mEntries.end();) {
++        it = mFrame - it->second->lastFrame > 4096 ? mEntries.erase(it) : std::next(it);
++      }
++    }
++  }
++  // what was read may have been written since: looked at again before it is used
++  void recheck() { ++mCheck; }
++
++  Stats take_stats() {
++    const Stats s = mStats;
++    mStats = {};
++    return s;
++  }
++
++  // The run at `run.at`, when it is kept and still what it was made from; null
++  // when it must be read the usual way.
++  const Mesh* find(const wiinx::gx::DrawRun& run) {
++    std::unique_ptr<Entry>& slot = mEntries[key_of(run)];
++    if (!slot) {
++      slot = std::make_unique<Entry>();
++      slot->firstFrame = slot->lastFrame = mFrame;
++      ++mStats.misses;
++      return nullptr;
++    }
++    Entry& e = *slot;
++    e.lastFrame = mFrame;
++    if (e.state == State::Kept) {
++      if (unchanged(e)) {
++        ++mStats.hits;
++        mStats.hitVertices += e.mesh.drawn;
++        return &e.mesh;
++      }
++      ++mStats.changed;
++      wait(e);
++      return nullptr;
++    }
++    ++mStats.misses;
++    if (mFrame < e.notBefore || mFrame == e.triedFrame || !mMemory || mMade >= kPerFrame) {
++      return nullptr;
++    }
++    // (once seen, in a later frame looked at whole; the same again in one after
++    // that, made: what a game writes anew each frame is never converted for this)
++    e.triedFrame = mFrame;
++    if (!survey(run)) {
++      e.notBefore = mFrame + 600;  // (too short, or not a run of triangles)
++      return nullptr;
++    }
++    const uint64_t contents = hash_ranges(mRanges);
++    if (e.state == State::Seen || contents != e.contents) {
++      if (e.state == State::Surveyed) {
++        ++mStats.changed;
++        wait(e);
++        return nullptr;
++      }
++      e.state = State::Surveyed;
++      e.contents = contents;
++      return nullptr;
++    }
++    if (!make(run, e)) {
++      return nullptr;
++    }
++    ++mStats.built;
++    ++mStats.hits;
++    mStats.hitVertices += e.mesh.drawn;
++    return &e.mesh;
++  }
++
++ private:
++  struct Range {
++    const uint8_t* at;
++    size_t size;
++  };
++  // a kilobyte of the game's memory: hashed at most once a check, its version
++  // one higher each time it was found changed
++  static constexpr uintptr_t kBlock = 1024;
++  struct Block {
++    const uint8_t* at = nullptr;
++    uint64_t hash = 0;
++    uint32_t checked = 0;
++    uint32_t version = 0;
++  };
++  enum class State : uint8_t { Seen, Surveyed, Kept };
++  struct Entry {
++    State state = State::Seen;
++    uint8_t changes = 0;
++    uint32_t firstFrame = 0, lastFrame = 0, triedFrame = 0, notBefore = 0;
++    uint32_t checked = 0;
++    uint64_t contents = 0, versions = 0;
++    std::vector<Block*> blocks;
++    std::vector<Range> ranges;
++    Mesh mesh;
++  };
++
++  static uint64_t key_of(const wiinx::gx::DrawRun& run) {
++    uint64_t h = reinterpret_cast<uintptr_t>(run.at) * 0x9E3779B97F4A7C15ull;
++    h ^= run.layout + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
++    return h;
++  }
++
++  // changed: not tried again for a while, longer each time
++  void wait(Entry& e) {
++    e.state = State::Seen;
++    e.changes = static_cast<uint8_t>(std::min<int>(e.changes + 1, 6));
++    e.notBefore = mFrame + (8u << e.changes);
++    e.blocks.clear();
++    e.ranges.clear();
++  }
++
++  static uint64_t hash_ranges(const std::vector<Range>& ranges) {
++    uint64_t h = 0;
++    for (const Range& r : ranges) {
++      h = XXH3_64bits_withSeed(r.at, r.size, h + r.size);
++    }
++    return h;
++  }
++
++  uint64_t versions_of(const Entry& e) {
++    uint64_t versions = 0;
++    for (Block* b : e.blocks) {
++      if (b->checked != mCheck) {
++        b->checked = mCheck;
++        ++mStats.blocks;
++        const uint64_t h = XXH3_64bits(b->at, kBlock);
++        if (h != b->hash) {
++          b->hash = h;
++          ++b->version;
++        }
++      }
++      versions += b->version;
++    }
++    return versions;
++  }
++
++  bool unchanged(Entry& e) {
++    if (e.checked == mCheck) {
++      return true;
++    }
++    const uint64_t versions = versions_of(e);
++    if (versions != e.versions) {
++      // (a kilobyte it reads part of changed: that part, or its neighbour?)
++      if (hash_ranges(e.ranges) != e.contents) {
++        return false;
++      }
++      e.versions = versions;
++    }
++    e.checked = mCheck;
++    return true;
++  }
++
++  // What the run is made of: its draws, how far it goes in the list, and the
++  // memory its vertices are read from. False when it is not worth keeping.
++  bool survey(const wiinx::gx::DrawRun& run) {
++    using wiinx::gx::VaCount;
++    const wiinx::gx::FusedSource& f = *run.fused;
++    const size_t stream = f.streamSize;
++    mDraws.clear();
++    uint32_t total = 0;
++    const uint8_t* p = run.at;
++    while (run.end - p >= 3) {
++      const uint8_t cmd = p[0];
++      if (cmd < 0x80 || cmd > 0xA7 || (cmd & 7) != run.table) {
++        break;  // (lines and points are another list; anything else ends the run)
++      }
++      const uint32_t count = static_cast<uint32_t>(p[1] << 8 | p[2]);
++      if (static_cast<size_t>(run.end - p) - 3 < stream * count || total + count > 0xFFFFF) {
++        break;
++      }
++      mDraws.push_back({p + 3, count, static_cast<uint8_t>(cmd & 0xF8)});
++      total += count;
++      p += 3 + stream * count;
++    }
++    if (total < kFewest) {
++      return false;
++    }
++    mTotal = total;
++    mBytes = static_cast<uint32_t>(p - run.at);
++    mRanges.clear();
++    mRanges.push_back({run.at, mBytes});
++    for (unsigned i = 0; i < run.plan->count; ++i) {
++      if (f.kind[i] == 0) {
++        continue;
++      }
++      uint32_t lowest = ~0u, highest = 0;
++      for (const Strip& s : mDraws) {
++        const uint8_t* r = s.records + f.offset[i];
++        for (uint32_t v = 0; v < s.count; ++v, r += stream) {
++          const uint32_t index = f.kind[i] == 1 ? r[0] : static_cast<uint32_t>(r[0] << 8 | r[1]);
++          lowest = std::min(lowest, index);
++          highest = std::max(highest, index);
++        }
++      }
++      const uint8_t* from = f.base[i] + static_cast<size_t>(lowest) * f.stride[i];
++      const uint8_t* to =
++          f.base[i] + static_cast<size_t>(highest) * f.stride[i] + wiinx::gx::ConversionStepBytes(run.plan->steps[i]);
++      mRanges.push_back({from, static_cast<size_t>(to - from)});
++    }
++    // (interleaved arrays are one stretch of memory, not one each)
++    std::sort(mRanges.begin() + 1, mRanges.end(), [](const Range& a, const Range& b) { return a.at < b.at; });
++    size_t kept = 1;
++    for (size_t i = 1; i < mRanges.size(); ++i) {
++      Range& last = mRanges[kept - 1];
++      if (kept > 1 && mRanges[i].at <= last.at + last.size) {
++        last.size = std::max(last.size, static_cast<size_t>(mRanges[i].at - last.at) + mRanges[i].size);
++      } else {
++        mRanges[kept++] = mRanges[i];
++      }
++    }
++    mRanges.resize(kept);
++    return true;
++  }
++
++  bool make(const wiinx::gx::DrawRun& run, Entry& e) {
++    const wiinx::gx::FusedSource& f = *run.fused;
++    const size_t stream = f.streamSize;
++    // the vertices strips share, once: the same record is the same vertex
++    size_t slots = 256;
++    while (slots < static_cast<size_t>(mTotal) * 2) {
++      slots *= 2;
++    }
++    mTable.assign(slots, 0);
++    mIds.resize(mTotal);
++    mUnique.clear();
++    uint32_t unique = 0, at = 0;
++    for (const Strip& s : mDraws) {
++      const uint8_t* r = s.records;
++      for (uint32_t v = 0; v < s.count; ++v, r += stream) {
++        size_t h = static_cast<size_t>(XXH3_64bits(r, stream)) & (slots - 1);
++        while (mTable[h] != 0 && std::memcmp(mUnique.data() + (mTable[h] - 1) * stream, r, stream) != 0) {
++          h = (h + 1) & (slots - 1);
++        }
++        if (mTable[h] == 0) {
++          mTable[h] = ++unique;
++          mUnique.insert(mUnique.end(), r, r + stream);
++        }
++        mIds[at++] = mTable[h] - 1;
++      }
++    }
++    mIndices.clear();
++    at = 0;
++    for (const Strip& s : mDraws) {
++      append_indices(mIndices, s.primitive, at, s.count);
++      at += s.count;
++    }
++    if (mIndices.empty()) {
++      e.notBefore = mFrame + 600;
++      return false;
++    }
++    for (uint32_t& index : mIndices) {
++      index = mIds[index];
++    }
++    const uint64_t need = static_cast<uint64_t>(unique) * kVertexBytes + mIndices.size() * 4;
++    if (need > mSize - mUsed) {
++      mFull = true;
++      ++mStats.refused;
++      e.notBefore = mFrame + 60;
++      return false;
++    }
++    e.mesh.vertexOffset = mUsed;
++    e.mesh.indexOffset = mUsed + unique * static_cast<uint32_t>(kVertexBytes);
++    e.mesh.vertices = unique;
++    e.mesh.indices = static_cast<uint32_t>(mIndices.size());
++    e.mesh.draws = static_cast<uint32_t>(mDraws.size());
++    e.mesh.drawn = mTotal;
++    e.mesh.bytes = mBytes;
++    mUsed = (mUsed + static_cast<uint32_t>(need) + 127) & ~127u;
++    mUsed = std::min(mUsed, mSize);
++    mMade += mTotal;
++    // (a chunk at a time through the cache: the memory is not cached)
++    constexpr uint32_t kChunk = 96;
++    alignas(64) float chunk[kChunk * wiinx::gx::kVertexFloats];
++    wiinx::gx::FusedSource source = f;
++    for (uint32_t done = 0; done < unique; done += kChunk) {
++      const uint32_t n = std::min(unique - done, kChunk);
++      source.records = mUnique.data() + static_cast<size_t>(done) * stream;
++      wiinx::gx::ConvertVerticesFused(*run.plan, source, n, chunk);
++      std::memcpy(mMemory + e.mesh.vertexOffset + done * kVertexBytes, chunk, n * kVertexBytes);
++    }
++    std::memcpy(mMemory + e.mesh.indexOffset, mIndices.data(), mIndices.size() * 4);
++
++    e.ranges = mRanges;
++    e.blocks.clear();
++    for (const Range& r : e.ranges) {
++      const uintptr_t first = reinterpret_cast<uintptr_t>(r.at) & ~(kBlock - 1);
++      const uintptr_t last = (reinterpret_cast<uintptr_t>(r.at) + r.size - 1) & ~(kBlock - 1);
++      for (uintptr_t b = first; b <= last; b += kBlock) {
++        Block& block = mBlocks[b];
++        block.at = reinterpret_cast<const uint8_t*>(b);
++        e.blocks.push_back(&block);
++      }
++    }
++    std::sort(e.blocks.begin(), e.blocks.end());
++    e.blocks.erase(std::unique(e.blocks.begin(), e.blocks.end()), e.blocks.end());
++    e.versions = versions_of(e);
++    e.checked = mCheck;
++    e.state = State::Kept;
++    return true;
++  }
++
++  struct Strip {
++    const uint8_t* records;
++    uint32_t count;
++    uint8_t primitive;
++  };
++  uint8_t* mMemory = nullptr;
++  uint32_t mSize = 0, mUsed = 0;
++  bool mFull = false;
++  uint32_t mFrame = 1, mCheck = 1, mMade = 0;
++  Stats mStats;
++  std::unordered_map<uint64_t, std::unique_ptr<Entry>> mEntries;
++  std::unordered_map<uintptr_t, Block> mBlocks;  // (its nodes stay where they are)
++  // the run being looked at
++  std::vector<Strip> mDraws;
++  std::vector<Range> mRanges;
++  std::vector<uint32_t> mTable, mIds, mIndices;
++  std::vector<uint8_t> mUnique;
++  uint32_t mTotal = 0, mBytes = 0;
++};
++
++}  // namespace dol::gx_native
+--- a/src/platform/gpu/gx_native_switch.cpp
++++ b/src/platform/gpu/gx_native_switch.cpp
+@@ -7,6 +7,7 @@
+ #include "switch_layout.h"
+ 
+ #include "gx_deferred.hpp"
++#include "gx_kept.hpp"
+ #include "wiinx/format/gx/command.hpp"
+ #include "wiinx/format/gx/vertex_stream.hpp"
+ 
+@@ -178,8 +179,18 @@
+ constexpr size_t kPacketRing = 4096;
+ std::atomic<uint64_t> g_packetJobs[kPacketRing];
+ 
++// (graphics option bit 22) Runs of draws kept in the GPU's memory between
++// frames (gx_kept.hpp): the memory, taken when the renderer starts.
++constexpr uint32_t kKeptBytes = 64u * 1024 * 1024;
++// (a game native, weak) the first of them is about to be drawn
++extern "C" void WiinxKeptRunsStarted() __attribute__((weak));
++bool kept_enabled() { return WiinxPortMenuGraphicsOptions && (WiinxPortMenuGraphicsOptions() & 0x400000u) != 0; }
++// the game waited for the GPU: it may write again what the draws before read
++std::atomic<uint32_t> g_drawDones{0};
++
+ struct DrawJob {
+   wiinx::gx::State state;
++  std::vector<dk::Segment> segments;  // (kept runs in it) the batch's parts, in order
+   std::vector<float> vertices;
+   std::vector<uint32_t> indices;
+   std::vector<DeferredDraw> deferred;
+@@ -228,7 +239,14 @@
+     {
+       const uint64_t start = armGetSystemTick();
+       const bool drawn =
+-          !job.deferred.empty()
++          !job.segments.empty()
++              ? dk::draw_segments(job.state, job.primitive, job.count, job.width, job.height, kGuestMemory,
++                                  job.indices.data(), static_cast<uint32_t>(job.indices.size()),
++                                  [&job](float* out) {
++                                    fill_vertices(out, job.vertices, job.count, job.deferred, job.plans, job.arena);
++                                  },
++                                  job.segments.data(), static_cast<uint32_t>(job.segments.size()))
++          : !job.deferred.empty()
+               ? dk::draw_filled(job.state, job.primitive, job.count, job.width, job.height, kGuestMemory,
+                                 job.indices.data(), static_cast<uint32_t>(job.indices.size()),
+                                 [&job](float* out) {
+@@ -390,8 +408,85 @@
+     uint32_t count = 0;      // vertices
+     uint8_t primitive = 0;   // the list it draws as: triangles, lines or points
+     uint64_t generation = 0;
++    // Kept runs drawn in it, and the stretches of `indices` between them, in
++    // the order the game drew them; empty while it has no kept run.
++    std::vector<dk::Segment> segments;
++    uint32_t segmented = 0;  // the indices the segments have so far
++    bool empty() const { return count == 0 && segments.empty(); }
++    void close_segment() {
++      const uint32_t end = static_cast<uint32_t>(indices.size());
++      if (end != segmented) {
++        segments.push_back({{}, {}, 0, segmented, end - segmented});
++        segmented = end;
++      }
++    }
+   } batch;
+ 
++  // the runs kept between frames, and the memory they are in
++  KeptRuns kept;
++  dk::Buffer keptMemory;  // (the backend's: gx_kept_memory, freed as it shuts down)
++  bool keptStarted = false;
++  uint32_t keptVertexInvalidations = 0, keptDrawDones = 0, keptReset = 0;
++
++  // A run of draws in a display list (CommandProcessor::SetRunHook): drawn from
++  // what was kept of it, and the bytes it takes returned; 0 when it is read.
++  size_t draw_run(const wiinx::gx::DrawRun& run) {
++    if (!keptMemory.block || skip || trace || snapFrame || !pipe_enabled() || !defer_enabled() || !kept_enabled()) {
++      return 0;
++    }
++    const uint32_t invalidations = processor.VertexInvalidations(), dones = g_drawDones.load(std::memory_order_acquire);
++    if (invalidations != keptVertexInvalidations || dones != keptDrawDones) {
++      keptVertexInvalidations = invalidations;
++      keptDrawDones = dones;
++      kept.recheck();
++    }
++    const KeptRuns::Mesh* mesh = kept.find(run);
++    if (!mesh) {
++      return 0;
++    }
++    if (!passOpen) {
++      begin_frame();
++    }
++    if (!passOpen) {
++      return 0;
++    }
++    if (!keptStarted) {
++      keptStarted = true;
++      if (WiinxKeptRunsStarted) {
++        WiinxKeptRunsStarted();
++      }
++    }
++    if (!batch.empty() && (batch.primitive != 0x90 || batch.generation != state.Generation())) {
++      send_batch();
++    }
++    batch.close_segment();
++    batch.segments.push_back({{keptMemory.block, mesh->vertexOffset, mesh->vertices * static_cast<uint32_t>(KeptRuns::kVertexBytes)},
++                              {keptMemory.block, mesh->indexOffset, mesh->indices * 4u},
++                              mesh->vertices, 0, mesh->indices});
++    batch.primitive = 0x90;
++    batch.generation = state.Generation();
++    counts.draws += mesh->draws;
++    counts.alone += mesh->draws;
++    counts.vertices += mesh->drawn;
++    frameDraws += mesh->draws;
++    return mesh->bytes;
++  }
++
++  // between frames, the pipe empty: the kept memory started over once a run
++  // found no room in it (at most every ten seconds; what is drawn now is back
++  // within a few frames)
++  void kept_frame() {
++    kept.frame();
++    if (kept.full() && frameNumber - keptReset > 600) {
++      keptReset = frameNumber;
++      dk::submit();
++      dk::wait_idle();
++      dk::log("gx-kept: %u KB full of %zu runs: started over", kept.used() / 1024, kept.entries());
++      kept.reset();
++      dkCmdBufBarrier(dk::commands(), DkBarrier_Full, DkInvalidateFlags_L2Cache);
++    }
++  }
++
+   // the list a GX primitive merges into
+   static uint8_t list_of(uint8_t primitive) {
+     switch (primitive & 0xF8) {
+@@ -401,69 +496,7 @@
+     }
+   }
+ 
+-  // `n` vertices from `base` as `primitive`, into the batch's indices. Written
+-  // through a pointer into room made once: an insert of a braced list per
+-  // triangle was a call to memmove each (2% of the render thread, run 25).
+-  void add_indices(uint8_t primitive, uint32_t base, uint32_t n) {
+-    std::vector<uint32_t>& out = batch.indices;
+-    const size_t at = out.size();
+-    size_t room = 0;
+-    switch (primitive & 0xF8) {
+-    case 0x80: case 0x88: room = static_cast<size_t>(n / 4) * 6; break;
+-    case 0x90: room = static_cast<size_t>(n / 3) * 3; break;
+-    case 0x98: case 0xA0: room = n >= 2 ? static_cast<size_t>(n - 2) * 3 : 0; break;
+-    case 0xA8: room = static_cast<size_t>(n / 2) * 2; break;
+-    case 0xB0: room = n >= 1 ? static_cast<size_t>(n - 1) * 2 : 0; break;
+-    default: room = n; break;
+-    }
+-    if (room == 0) {
+-      return;
+-    }
+-    out.resize(at + room);
+-    uint32_t* w = out.data() + at;
+-    switch (primitive & 0xF8) {
+-    case 0x80: case 0x88:  // quads: (0 1 2) (0 2 3)
+-      for (uint32_t q = 0; q + 3 < n; q += 4, w += 6) {
+-        w[0] = base + q, w[1] = base + q + 1, w[2] = base + q + 2;
+-        w[3] = base + q, w[4] = base + q + 2, w[5] = base + q + 3;
+-      }
+-      break;
+-    case 0x90:
+-      for (uint32_t i = 0; i + 2 < n; i += 3, w += 3) {
+-        w[0] = base + i, w[1] = base + i + 1, w[2] = base + i + 2;
+-      }
+-      break;
+-    case 0x98:  // strip: every other triangle turned back, as the hardware winds it
+-      for (uint32_t i = 0; i + 2 < n; ++i, w += 3) {
+-        if (i & 1) {
+-          w[0] = base + i + 1, w[1] = base + i, w[2] = base + i + 2;
+-        } else {
+-          w[0] = base + i, w[1] = base + i + 1, w[2] = base + i + 2;
+-        }
+-      }
+-      break;
+-    case 0xA0:  // fan
+-      for (uint32_t i = 1; i + 1 < n; ++i, w += 3) {
+-        w[0] = base, w[1] = base + i, w[2] = base + i + 1;
+-      }
+-      break;
+-    case 0xA8:
+-      for (uint32_t i = 0; i + 1 < n; i += 2, w += 2) {
+-        w[0] = base + i, w[1] = base + i + 1;
+-      }
+-      break;
+-    case 0xB0:  // line strip
+-      for (uint32_t i = 0; i + 1 < n; ++i, w += 2) {
+-        w[0] = base + i, w[1] = base + i + 1;
+-      }
+-      break;
+-    default:  // points
+-      for (uint32_t i = 0; i < n; ++i) {
+-        w[i] = base + i;
+-      }
+-      break;
+-    }
+-  }
++  void add_indices(uint8_t primitive, uint32_t base, uint32_t n) { append_indices(batch.indices, primitive, base, n); }
+ 
+   void trace_batch() {
+     const auto& vp = state.Viewport();
+@@ -504,22 +537,28 @@
+   }
+ 
+   // a batch held that will go to the pipe with vertices still to convert
+-  bool pending_job() const { return !batch.deferred.empty() && !batch.indices.empty(); }
++  bool pending_job() const {
++    return (!batch.deferred.empty() && !batch.indices.empty()) || !batch.segments.empty();
++  }
+ 
+   void send_batch() {
+-    if (batch.count == 0) {
++    if (batch.empty()) {
+       return;
+     }
+     if (trace) {
+       trace_batch();
+     }
+-    if (!batch.indices.empty()) {
++    if (!batch.segments.empty()) {
++      batch.close_segment();
++    }
++    if (!batch.indices.empty() || !batch.segments.empty()) {
+       const Ticks timed{g_timing.gpu};
+       if (pipe_enabled()) {
+         DrawJob& job = pipe_claim();
+         const uint64_t fillStart = armGetSystemTick();
+         job.state = state;
+         state.TakeDirty();  // (the copy has what changed since the batch before: this one starts clean)
++        job.segments.swap(batch.segments);
+         job.vertices.swap(batch.vertices);
+         job.indices.swap(batch.indices);
+         job.deferred.swap(batch.deferred);
+@@ -531,7 +570,7 @@
+         job.height = height;
+         g_pipe.fillTicks.fetch_add(armGetSystemTick() - fillStart, std::memory_order_relaxed);
+         pipe_commit();
+-      } else {
++      } else if (!batch.indices.empty()) {
+         pipe_drain();  // (switched off with batches in flight)
+         convert_deferred(batch.vertices.data(), batch.deferred, batch.plans, batch.arena);
+         g_pipe.committed.fetch_add(1, std::memory_order_release);
+@@ -542,6 +581,8 @@
+       }
+     }
+     batch.count = 0;
++    batch.segments.clear();
++    batch.segmented = 0;
+     batch.indices.clear();
+     batch.deferred.clear();
+     batch.plans.clear();
+@@ -617,7 +658,7 @@
+       }
+     }
+     const uint8_t primitive = list_of(d.primitive);
+-    if (batch.count != 0 && (batch.primitive != primitive || batch.generation != state.Generation())) {
++    if (!batch.empty() && (batch.primitive != primitive || batch.generation != state.Generation())) {
+       send_batch();
+     }
+     // (the buffer only grows: resizing it per draw zeroed what the
+@@ -655,11 +696,12 @@
+   static Renderer r;  // (never copied: its command processor calls back into it)
+   static const bool hooked = [] {
+     r.processor.SetBeforeChange([] {
+-      if (r.batch.count != 0) {
++      if (!r.batch.empty()) {
+         r.count_split(r.processor.ChangeCause());
+       }
+       r.send_batch();
+     });
++    r.processor.SetRunHook([](const wiinx::gx::DrawRun& run) { return r.draw_run(run); });
+     return true;
+   }();
+   (void)hooked;
+@@ -678,7 +720,19 @@
+     // (the boot splash, when the game has one, stayed on the screen until
+     // now: its framebuffer goes before deko3d's swapchain takes the window)
+     SwitchBootSplashRelease();
+-    return dk::initialize_screen(DkImageFormat_RGBA8_Unorm);
++    if (!dk::initialize_screen(DkImageFormat_RGBA8_Unorm)) {
++      return false;
++    }
++    // (here, before the render thread exists: dk::initialize makes the device,
++    // and asked for once more in the middle of a frame it made another one)
++    if (kept_enabled()) {
++      Renderer& r = renderer();
++      r.keptMemory = dk::gx_kept_memory(kKeptBytes);
++      if (r.keptMemory.block) {
++        r.kept.SetMemory(static_cast<uint8_t*>(r.keptMemory.cpu()), kKeptBytes);
++      }
++    }
++    return true;
+   }();
+   // ...and one frame at once, of nothing but the game's overlays (its splash
+   // picture): the game presents its first frame seconds later (7.5 s of
+@@ -731,7 +785,7 @@
+     const Ticks timed{g_timing.cp};
+     ++g_timing.lists;
+     g_timing.listBytes += size;
+-    r.processor.Run(list, size);
++    r.processor.RunList(list, size);
+   }
+ }
+ 
+@@ -1093,6 +1147,7 @@
+                  r.displayLeft, r.displayTop, r.displayWidth, r.displayHeight, clear ? " clear" : "");
+   }
+   ++r.frameNumber;
++  r.kept_frame();
+   if (!r.snaps.empty()) {
+     dk::wait_idle();
+     for (const auto& snap : r.snaps) {
+@@ -1150,6 +1205,13 @@
+     top[at] = '\0';
+     dk::log("gx-native: apart: %u strips/fans (merged), %u vertices, %u splits:%s", total.alone, total.vertices,
+             total.split, top);
++    if (r.keptMemory.block) {
++      const KeptRuns::Stats k = r.kept.take_stats();
++      dk::log("gx-kept: last 60 frames %u runs kept (%u vertices), %u read; %u made, %u changed, %u without room; "
++              "%u KB looked at; %zu runs known, %u KB",
++              k.hits, k.hitVertices, k.misses, k.built, k.changed, k.refused, k.blocks, r.kept.entries(),
++              r.kept.used() / 1024);
++    }
+     static uint64_t last = armGetSystemTick();
+     const uint64_t now = armGetSystemTick();
+     const uint64_t cp = g_timing.cp, gpu = g_timing.gpu;
+@@ -1827,6 +1889,7 @@
+   // from are the game's to reuse from then on)
+   const uint64_t need = g_packetJobs[(mark - 1) % kPacketRing].load(std::memory_order_relaxed);
+   if (g_pipe.completed.load(std::memory_order_acquire) >= need) {
++    g_drawDones.fetch_add(1, std::memory_order_release);
+     return true;
+   }
+   if (g_pipe.committed.load(std::memory_order_acquire) < need) {
+@@ -1857,6 +1920,7 @@
+   --g_thread.gameWaiting;
+   held.unlock();
+   pipe_drain();
++  g_drawDones.fetch_add(1, std::memory_order_release);  // (after the wait: what the game writes comes later still)
+ }
+ }  // namespace
+ 
+--- a/include/wiinx/format/gx/command.hpp
++++ b/include/wiinx/format/gx/command.hpp
+@@ -51,6 +51,17 @@
+     std::uint32_t epoch = 0;
+ };
+ 
++// Where draws from one vertex table begin in a display list: what a caller
++// that keeps vertices between frames (SetRunHook) needs to know them again.
++struct DrawRun {
++    const std::uint8_t* at = nullptr;   // the first draw's command byte, in guest memory
++    const std::uint8_t* end = nullptr;  // the list's end
++    std::uint8_t table = 0;
++    std::uint64_t layout = 0;  // the descriptor, the table and the arrays, hashed
++    const ConversionPlan* plan = nullptr;
++    const FusedSource* fused = nullptr;  // (its records are not set)
++};
++
+ class CommandProcessor {
+   public:
+     // `size` bytes of guest memory at `address`, or null when it is not there
+@@ -78,6 +89,24 @@
+         mFusedConversion = on;
+         mRepeat = false;
+     }
++    // Asked where a run of draws begins in a list that lies in guest memory
++    // (RunList, and the lists it calls), all its arrays in memory whole: the
++    // bytes of the list it has drawn its own way, or 0 to have them read here.
++    // Only with fused conversion on.
++    using RunFn = std::function<std::size_t(const DrawRun&)>;
++    void SetRunHook(RunFn hook) { mRunHook = std::move(hook); }
++    // vertex cache invalidations (0x48) so far: a game that wrote its arrays
++    // again within a frame sends one
++    std::uint32_t VertexInvalidations() const { return mVertexInvalidations; }
++    // Run, of a display list where it lies in guest memory
++    std::size_t RunList(const std::uint8_t* data, std::size_t size) {
++        const bool before = mInList;
++        mInList = true;
++        const std::size_t ran = Run(data, size);
++        mInList = before;
++        return ran;
++    }
++
+     using ChangeFn = std::function<void()>;
+     void SetBeforeChange(ChangeFn change) { mBeforeChange = std::move(change); }
+     // what the change about to happen is, while the hook runs: kind << 16 |
+@@ -101,6 +130,11 @@
+         }
+     }
+     ChangeFn mBeforeChange;
++    RunFn mRunHook;
++    bool mInList = false;
++    std::uint32_t mVertexInvalidations = 0;
++    std::uint64_t mRunLayout = 0;  // DrawRun::layout, while mRepeat
++    bool PrimeRun(std::uint8_t table);
+     std::uint32_t mChangeCause = 0;
+     State& mState;
+     Memory mMemory;
+--- a/include/wiinx/format/gx/vertex_stream.hpp
++++ b/include/wiinx/format/gx/vertex_stream.hpp
+@@ -91,6 +91,8 @@
+     bool white0 = false, white1 = false;  // colours the records do not carry: opaque white
+ };
+ ConversionPlan PrepareConversion(const VertexFormat& format);
++// the bytes a step reads of each vertex's data
++std::size_t ConversionStepBytes(const ConversionStep& step);
+ // ConvertVertices with the format already read: the same result.
+ std::size_t ConvertVertices(const ConversionPlan& plan, const std::uint8_t* src, std::size_t size, std::size_t count,
+                             float* out);

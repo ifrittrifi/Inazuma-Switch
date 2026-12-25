@@ -1,0 +1,91 @@
+diff --git a/translator/src/Translator.Core/Lifting/PpcLifter.PairedSingle.cs b/translator/src/Translator.Core/Lifting/PpcLifter.PairedSingle.cs
+index 75df153..d770155 100644
+--- a/translator/src/Translator.Core/Lifting/PpcLifter.PairedSingle.cs
++++ b/translator/src/Translator.Core/Lifting/PpcLifter.PairedSingle.cs
+@@ -19,6 +19,10 @@ public sealed partial class PpcLifter
+         int Imm(int idx) => ImmediateOperandValue(ops, idx);
+         switch (mnemonic)
+         {
++            // Record forms ("ps_xxx.") set CR1 from FPSCR[FX,FEX,VX,OX]; like the
++            // dot forms already accepted below, that CR1 copy is not modelled and the
++            // arithmetic is the same. Sengoku Basara 2 Heroes uses ps_add./ps_neg. in
++            // hand-written vector code (0x800A8720..0x800A8740) without reading CR1.
+             case "psq_l" when ops.Count == 4:
+                 {
+                     var (offset, reg) = ParseDisplacement(operands[1]);
+@@ -56,9 +60,11 @@ public sealed partial class PpcLifter
+                 return LiftPairedSingleIndexedStore(ins, ReadRawInstruction(ins), updateBase: true);
+ 
+             case "ps_add" when ops.Count == 3:
++            case "ps_add." when ops.Count == 3:
+                 return new[] { new IrCall(Reg(0), "PPC_PsAdd", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_sub" when ops.Count == 3:
++            case "ps_sub." when ops.Count == 3:
+                 return new[] { new IrCall(Reg(0), "PPC_PsSub", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_div" when ops.Count == 3:
+@@ -66,18 +72,23 @@ public sealed partial class PpcLifter
+                 return new[] { new IrCall(Reg(0), "PPC_PsDiv", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_mul" when ops.Count == 3:
++            case "ps_mul." when ops.Count == 3:
+                 return new[] { new IrCall(Reg(0), "PPC_PsMul", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_msub" when ops.Count == 4:
++            case "ps_msub." when ops.Count == 4:
+                 return new[] { new IrCall(Reg(0), "PPC_PsMsub", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)), IrValue.Register(Reg(3)) }) };
+ 
+             case "ps_madd" when ops.Count == 4:
++            case "ps_madd." when ops.Count == 4:
+                 return new[] { new IrCall(Reg(0), "PPC_PsMadd", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)), IrValue.Register(Reg(3)) }) };
+ 
+             case "ps_nmsub" when ops.Count == 4:
++            case "ps_nmsub." when ops.Count == 4:
+                 return new[] { new IrCall(Reg(0), "PPC_PsNmsub", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)), IrValue.Register(Reg(3)) }) };
+ 
+             case "ps_nmadd" when ops.Count == 4:
++            case "ps_nmadd." when ops.Count == 4:
+                 return new[] { new IrCall(Reg(0), "PPC_PsNmadd", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)), IrValue.Register(Reg(3)) }) };
+ 
+             case "ps_madds0" when ops.Count == 4:
+@@ -109,6 +120,7 @@ public sealed partial class PpcLifter
+                 return new[] { new IrCall(Reg(0), "PPC_PsMuls1", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_sel" when ops.Count == 4:
++            case "ps_sel." when ops.Count == 4:
+                 {
+                     // Check for misidentified ps_neg (XO 40 encoded in bits 21-30)
+                     uint rawSel = ReadRawInstruction(ins);
+@@ -128,9 +140,11 @@ public sealed partial class PpcLifter
+                 }
+ 
+             case "ps_res" when ops.Count == 2:
++            case "ps_res." when ops.Count == 2:
+                 return new[] { new IrCall(Reg(0), "PPC_PsRes", new[] { IrValue.Register(Reg(1)) }) };
+ 
+             case "ps_rsqrte" when ops.Count == 2:
++            case "ps_rsqrte." when ops.Count == 2:
+                 return new[] { new IrCall(Reg(0), "PPC_PsRsqrte", new[] { IrValue.Register(Reg(1)) }) };
+ 
+             case "ps_neg":
+@@ -146,15 +160,19 @@ public sealed partial class PpcLifter
+                 return new[] { new IrCall(Reg(0), "PPC_PsNabs", new[] { IrValue.Register(Reg(1)) }) };
+ 
+             case "ps_merge00" when ops.Count == 3:
++            case "ps_merge00." when ops.Count == 3:
+                 return new[] { new IrCall(Reg(0), "PPC_PsMerge00", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_merge01" when ops.Count == 3:
++            case "ps_merge01." when ops.Count == 3:
+                 return new[] { new IrCall(Reg(0), "PPC_PsMerge01", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_merge10" when ops.Count == 3:
++            case "ps_merge10." when ops.Count == 3:
+                 return new[] { new IrCall(Reg(0), "PPC_PsMerge10", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_merge11" when ops.Count == 3:
++            case "ps_merge11." when ops.Count == 3:
+                 return new[] { new IrCall(Reg(0), "PPC_PsMerge11", new[] { IrValue.Register(Reg(1)), IrValue.Register(Reg(2)) }) };
+ 
+             case "ps_mr" when ops.Count == 2:

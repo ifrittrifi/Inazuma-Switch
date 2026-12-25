@@ -1,0 +1,65 @@
+# Dipakai full-build, no-cache-build dan translate; tidak dijalankan sendiri.
+name: _build
+on:
+  workflow_call:
+    inputs:
+      cache: { type: boolean, default: true }
+      mode: { type: string, default: penuh }
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    container: devkitpro/devkita64:latest
+    env:
+      NX: /opt/nx
+      CCACHE_DIR: /opt/ccache
+      CCACHE_MAXSIZE: 4G
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Paket
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git curl ca-certificates cmake ninja-build build-essential python3 python3-yaml python3-mako meson bison flex pkg-config libicu-dev ccache procps
+          p=/opt/devkitpro
+          ls $p/libnx/lib/libdeko3d.a $p/cmake/Switch.cmake $p/portlibs/switch/lib/libz.a || dkp-pacman -Sy --noconfirm --needed switch-dev deko3d switch-zlib
+          command -v uam || ls $p/tools/bin/uam
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 8.0.x }
+      - name: Pulihkan cache objek
+        if: ${{ inputs.cache && inputs.mode == 'penuh' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: /opt/ccache
+          key: ccache-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-
+      - name: Toolkit
+        shell: bash
+        run: PATH=/opt/devkitpro/tools/bin:$PATH bash tools/setup.sh "$NX"
+      - name: Terjemahkan dan bangun
+        id: bangun
+        shell: bash
+        env:
+          WIINX_LAUNCHER: ccache
+        run: PATH=/opt/devkitpro/tools/bin:$PATH timeout 310m bash tools/build.sh "$NX" "$PWD/hasil" "${{ inputs.mode }}"
+      - name: Ringkasan ccache
+        if: always()
+        run: ccache -s || true
+      - name: Simpan cache objek
+        if: ${{ always() && inputs.mode == 'penuh' && steps.bangun.outcome != 'skipped' }}
+        uses: actions/cache/save@v4
+        with:
+          path: /opt/ccache
+          key: ccache-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: log, path: "hasil/*.log", if-no-files-found: warn, retention-days: 7 }
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.mode == 'penuh' }}
+        with: { name: Inazuma-Switch, path: hasil/switch, if-no-files-found: error, retention-days: 7 }
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.mode == 'penuh' }}
+        with: { name: elf, path: hasil/elf, if-no-files-found: error, retention-days: 7 }

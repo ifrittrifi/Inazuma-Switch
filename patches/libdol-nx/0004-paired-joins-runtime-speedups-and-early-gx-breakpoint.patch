@@ -1,0 +1,840 @@
+diff --git a/src/accel/sdk/mtx/mtx.cpp b/src/accel/sdk/mtx/mtx.cpp
+index 2ecc656..554dcad 100644
+--- a/src/accel/sdk/mtx/mtx.cpp
++++ b/src/accel/sdk/mtx/mtx.cpp
+@@ -31,38 +31,42 @@ void put(GuestAddr m, int row, int col, f32 value) noexcept {
+ // multiplying `b`'s rows by each of its lanes is what ps_muls0 and ps_madds
+ // do; the translation column adds a[i][3] through a fused add against the
+ // constant (0, 1), which is why it is an fma here too and not a plain add.
++// (Both matrices read whole, once each - three guest pointer lookups instead
++// of sixty, one per element: PSMTXConcat was 7% of Sengoku Basara 2 Heroes'
++// game thread in a battle, most of it the lookups. Same arithmetic, in the
++// same order.)
+ void concat(GuestAddr a, GuestAddr b, GuestAddr ab) noexcept {
+-    f32 out[3][4];
++    const Mtx34 ma = load<Mtx34>(a);
++    const Mtx34 mb = load<Mtx34>(b);
++    Mtx34 out;
+     for (int row = 0; row < 3; ++row) {
+-        const f32 a0 = at(a, row, 0);
+-        const f32 a1 = at(a, row, 1);
+-        const f32 a2 = at(a, row, 2);
+-        const f32 a3 = at(a, row, 3);
++        const f32 a0 = ma.m[row][0];
++        const f32 a1 = ma.m[row][1];
++        const f32 a2 = ma.m[row][2];
++        const f32 a3 = ma.m[row][3];
+         for (int col = 0; col < 4; ++col) {
+-            f32 value = a0 * at(b, 0, col);
+-            value = std::fma(a1, at(b, 1, col), value);
+-            value = std::fma(a2, at(b, 2, col), value);
++            f32 value = a0 * mb.m[0][col];
++            value = std::fma(a1, mb.m[1][col], value);
++            value = std::fma(a2, mb.m[2][col], value);
+             if (col == 3) {
+                 value = std::fma(a3, 1.0f, value);
+             }
+-            out[row][col] = value;
++            out.m[row][col] = value;
+         }
+     }
+     // Written only once the reads are done: a game may concatenate a matrix
+     // with itself, and the original reads all of both before storing.
+-    for (int row = 0; row < 3; ++row) {
+-        for (int col = 0; col < 4; ++col) {
+-            put(ab, row, col, out[row][col]);
+-        }
+-    }
++    store<Mtx34>(ab, out);
+ }
+ 
+ void identity(GuestAddr m) noexcept {
++    Mtx34 out;
+     for (int row = 0; row < 3; ++row) {
+         for (int col = 0; col < 4; ++col) {
+-            put(m, row, col, row == col ? 1.0f : 0.0f);
++            out.m[row][col] = row == col ? 1.0f : 0.0f;
+         }
+     }
++    store<Mtx34>(m, out);
+ }
+ 
+ void PSMTXIdentity(Cpu* cpu) {
+@@ -97,11 +101,8 @@ void copy(GuestAddr src, GuestAddr dst) noexcept {
+     if (src == dst) {
+         return;
+     }
+-    for (int row = 0; row < 3; ++row) {
+-        for (int col = 0; col < 4; ++col) {
+-            put(dst, row, col, at(src, row, col));
+-        }
+-    }
++    // (whole: two lookups, not twenty-four)
++    store<Mtx34>(dst, load<Mtx34>(src));
+ }
+ 
+ void PSMTXCopy(Cpu* cpu) {
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index e74b148..0ee4922 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -2311,6 +2311,11 @@ int RuntimeMain(int argc, char** argv) {
+ #endif
+     InitializeProcessTranscript(argc, argv);
+ #if defined(__SWITCH__)
++    // The run before keeps its log as boot.prev.log: a second, short launch
++    // otherwise wiped the one that had the problem in it (basara2-nx, testing
++    // run 9).
++    std::remove(WIINX_GAME_PATH("logs/boot.prev.log"));
++    std::rename(WIINX_GAME_PATH("logs/boot.log"), WIINX_GAME_PATH("logs/boot.prev.log"));
+     if (FILE* truncate = std::fopen(WIINX_GAME_PATH("logs/boot.log"), "w")) {
+         std::fclose(truncate);
+     }
+diff --git a/src/cpu/include/isa/ppc_isa_quantized.h b/src/cpu/include/isa/ppc_isa_quantized.h
+index bc22f01..9d78fdb 100644
+--- a/src/cpu/include/isa/ppc_isa_quantized.h
++++ b/src/cpu/include/isa/ppc_isa_quantized.h
+@@ -152,6 +152,18 @@ inline void PpcStorePairPsqFloatToHostInline(uint8_t* host, double value)
+ #endif
+ }
+ 
++// 2^n as a float, built from its exponent field: exactly std::ldexp(1.0f, n)
++// for the GQR scales' range (-32..31, every one a normal number), without the
++// library call per quantized element - ldexpf/scalbnf were 1% of Sengoku
++// Basara 2 Heroes' game thread, from its skinning stores (GQR6).
++inline float PpcPowerOfTwoInline(int n)
++{
++    const uint32_t bits = static_cast<uint32_t>(127 + n) << 23;
++    float value;
++    std::memcpy(&value, &bits, sizeof(value));
++    return value;
++}
++
+ template <typename SignedType>
+ inline SignedType PpcScaleAndClampPsqInline(float value, uint32_t scale)
+ {
+@@ -163,8 +175,8 @@ inline SignedType PpcScaleAndClampPsqInline(float value, uint32_t scale)
+     }
+ 
+     const float factor = scale < 32u
+-        ? std::ldexp(1.0f, static_cast<int>(scale))
+-        : std::ldexp(1.0f, -(64 - static_cast<int>(scale)));
++        ? PpcPowerOfTwoInline(static_cast<int>(scale))
++        : PpcPowerOfTwoInline(-(64 - static_cast<int>(scale)));
+     const float scaled = value * factor;
+     constexpr float kMin = static_cast<float>(std::numeric_limits<SignedType>::min());
+     constexpr float kMax = static_cast<float>(std::numeric_limits<SignedType>::max());
+@@ -180,8 +192,8 @@ inline float PpcDequantizePsqInline(SignedType value, uint32_t scale)
+     }
+ 
+     const float factor = scale < 32u
+-        ? std::ldexp(1.0f, -static_cast<int>(scale))
+-        : std::ldexp(1.0f, static_cast<int>(64u - scale));
++        ? PpcPowerOfTwoInline(-static_cast<int>(scale))
++        : PpcPowerOfTwoInline(static_cast<int>(64u - scale));
+     return static_cast<float>(value) * factor;
+ }
+ 
+@@ -293,8 +305,13 @@ inline double PpcLoadPairPsqFloatFastInline(uint32_t addr)
+     {
+         return PpcLoadPairPsqFloatFromHostInline(host);
+     }
++    // Through the page table first, as every other guest load: on a Switch the
++    // flat view never exists (RequiresCheckedAccess is constant true), and
++    // going straight to Read64Slow sent every paired float load in a game -
++    // its whole vector maths - through the deferred-read mutex (about a sixth
++    // of Sengoku Basara 2 Heroes' game thread in a battle).
+     return PpcBitCastToDoubleInline(
+-        PpcLoadPairPsqFloatBitsPackedInline(MemoryInline::Read64Slow(addr)));
++        PpcLoadPairPsqFloatBitsPackedInline(Memory::Read64(addr)));
+ }
+ 
+ inline double PpcLoadSinglePsqFloatFastInline(uint32_t addr)
+@@ -349,7 +366,8 @@ inline void PpcStorePairPsqFloatFastInline(uint32_t addr, double value)
+         PpcStorePairPsqFloatToHostInline(host, value);
+         return;
+     }
+-    MemoryInline::Write64Slow(
++    // (the page table first, as the load above)
++    Memory::Write64(
+         addr, PpcStorePairPsqFloatBitsPackedInline(PpcBitCastToU64Inline(value)));
+ }
+ 
+diff --git a/src/cpu/memory.cpp b/src/cpu/memory.cpp
+index dc85a14..1068413 100644
+--- a/src/cpu/memory.cpp
++++ b/src/cpu/memory.cpp
+@@ -85,6 +85,10 @@ uint64_t& NextDeferredReadToken() {
+     return token;
+ }
+ 
++// How many deferred reads are registered, kept beside the list under its
++// mutex: a slow-path read with none pending (nearly every one) skips the lock.
++std::atomic<size_t> g_deferredReadCount{0};
++
+ bool RangesOverlap(uint32_t firstStart, size_t firstLength,
+                    uint32_t secondStart, size_t secondLength) {
+     const uint64_t firstEnd = static_cast<uint64_t>(firstStart) + firstLength;
+@@ -155,6 +159,7 @@ uint64_t Memory::RegisterDeferredRead(uint32_t addr, size_t length,
+     uint64_t token = NextDeferredReadToken()++;
+     if (token == 0) token = NextDeferredReadToken()++;
+     DeferredReads().push_back({token, addr, length, callback, user});
++    g_deferredReadCount.store(DeferredReads().size(), std::memory_order_release);
+     const uint32_t firstPage = addr >> MemoryInline::kPageShift;
+     const uint32_t lastPage = static_cast<uint32_t>(
+         (static_cast<uint64_t>(addr) + length - 1) >> MemoryInline::kPageShift);
+@@ -182,12 +187,19 @@ void Memory::ClearDeferredReads() {
+         GuestFlat::UnprotectDeferredRange(read.start, read.length);
+     }
+     reads.clear();
++    g_deferredReadCount.store(0, std::memory_order_release);
+     std::sort(pages.begin(), pages.end());
+     pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+     for (uint32_t page : pages) RefreshDeferredReadPage(page);
+ }
+ 
+ bool MemoryInline::ResolveDeferredReads(uint32_t addr, size_t length) {
++    // Nothing registered (the usual case): no lock, no allocation. Every
++    // checked-path read comes through here, and on a Switch that is every
++    // read the page table's fast path does not take.
++    if (g_deferredReadCount.load(std::memory_order_acquire) == 0) {
++        return true;
++    }
+     std::vector<DeferredRead> matches;
+     std::vector<uint32_t> affectedPages;
+     {
+@@ -208,6 +220,7 @@ bool MemoryInline::ResolveDeferredReads(uint32_t addr, size_t length) {
+             GuestFlat::UnprotectDeferredRange(it->start, it->length);
+             it = reads.erase(it);
+         }
++        g_deferredReadCount.store(reads.size(), std::memory_order_release);
+         std::sort(affectedPages.begin(), affectedPages.end());
+         affectedPages.erase(std::unique(affectedPages.begin(), affectedPages.end()), affectedPages.end());
+         for (uint32_t page : affectedPages) RefreshDeferredReadPage(page);
+diff --git a/src/platform/gpu/gx_native_switch.cpp b/src/platform/gpu/gx_native_switch.cpp
+index 1430abd..7d88ab2 100644
+--- a/src/platform/gpu/gx_native_switch.cpp
++++ b/src/platform/gpu/gx_native_switch.cpp
+@@ -49,6 +49,9 @@ struct WiinxRenderStats {
+   uint32_t frameWaitUs;     // game thread waiting for the frame before
+   uint32_t draws, batches;  // GX draws, GPU draws
+   uint32_t efbWidth, efbHeight;
++  uint32_t presents;        // screens presented
++  uint32_t acquireWaitUs;   // render thread waiting for a screen image (display)
++  uint32_t gpuWaitUs;       // render thread waiting for the GPU at a frame's end
+ };
+ extern "C" bool WiinxPortMenuFpsCounter() __attribute__((weak));
+ extern "C" bool WiinxPortMenuEfbSize(uint32_t screenWidth, uint32_t screenHeight, uint32_t* width,
+@@ -77,6 +80,9 @@ namespace {
+ // title slow only where it draws thousands of small strips is told apart here.
+ struct Timing {
+   uint64_t cp = 0, gpu = 0, busy = 0;  // (render thread) ticks
++  // (render thread) in the present: waiting for a screen image (the display),
++  // and for the GPU at the frame's end (its fence); and how many presents
++  uint64_t acquire = 0, frameDone = 0, presents = 0;
+   uint64_t lists = 0, listBytes = 0;   // (render thread) display lists called
+   // (game thread; the FIFO counts only grow, written by it alone: a plain
+   // load and store, as the gather pipe writes them a word at a time)
+@@ -829,6 +835,10 @@ void copy_display_now(uint32_t address, bool clear) {
+     const uint64_t bytes = g_timing.fifoBytes.load(std::memory_order_relaxed);
+     const uint64_t writes = g_timing.fifoWrites.load(std::memory_order_relaxed);
+     const uint64_t drawDoneWait = g_timing.drawDoneWait.exchange(0), frameWait = g_timing.frameWait.exchange(0);
++    dk::log("gx-native: present: %llu presents, %llu ms waiting for a screen image, %llu ms for the GPU at frame end",
++            static_cast<unsigned long long>(g_timing.presents),
++            static_cast<unsigned long long>(ticks_us(g_timing.acquire) / 1000),
++            static_cast<unsigned long long>(ticks_us(g_timing.frameDone) / 1000));
+     // (the GPU draws are sent from inside the command processor's run: its own
+     // share is the difference)
+     dk::log("gx-native: time: last 60 frames in %llu ms; render thread busy %llu ms (commands %llu, GPU draws "
+@@ -856,12 +866,16 @@ void copy_display_now(uint32_t address, bool clear) {
+       stats.batches = total.batches;
+       stats.efbWidth = r.width;
+       stats.efbHeight = r.height;
++      stats.presents = static_cast<uint32_t>(g_timing.presents);
++      stats.acquireWaitUs = static_cast<uint32_t>(ticks_us(g_timing.acquire));
++      stats.gpuWaitUs = static_cast<uint32_t>(ticks_us(g_timing.frameDone));
+       WiinxPortMenuRenderStats(&stats);
+     }
+     last = now;
+     bytesBefore = bytes;
+     writesBefore = writes;
+     g_timing.cp = g_timing.gpu = g_timing.busy = 0;
++    g_timing.acquire = g_timing.frameDone = g_timing.presents = 0;
+     g_timing.lists = g_timing.listBytes = 0;
+     std::fill(r.splits.begin(), r.splits.end(), 0u);
+     total = {};
+@@ -887,7 +901,13 @@ void present_now(uint32_t address) {
+     r.send_batch();
+     dk::end_pass();
+   }
+-  dk::Texture& screen = dk::acquire_screen();
++  ++g_timing.presents;
++  dk::Texture* acquired = nullptr;
++  {
++    const Ticks timed{g_timing.acquire};
++    acquired = &dk::acquire_screen();
++  }
++  dk::Texture& screen = *acquired;
+   r.screen = &screen;
+   r.screenView = dk::make_view(screen);
+   if (r.trace) {
+@@ -934,7 +954,10 @@ void present_now(uint32_t address) {
+   draw_overlay(r);
+   draw_port_overlays(r);
+   dk::present();
+-  dk::gx_frame_done();
++  {
++    const Ticks timed{g_timing.frameDone};
++    dk::gx_frame_done();
++  }
+   r.screen = nullptr;
+   if (reopenEfb) {
+     reopen(r, false);
+@@ -1134,6 +1157,11 @@ struct RenderThread {
+   std::vector<std::vector<uint8_t>> spare;  // byte buffers handed back, for reuse
+   bool busy = false;
+   uint64_t framesQueued = 0, framesDone = 0;
++  // who is asleep on a condition variable (under lock): a notify is a system
++  // call, and the game thread queued one per display list - hundreds a frame -
++  // while the render thread, busy, was not waiting for any of them
++  bool renderWaiting = false;
++  uint32_t gameWaiting = 0;
+   std::vector<uint8_t> pending;  // (game thread only) bytes not queued yet
+   std::once_flag started;
+ } g_thread;
+@@ -1158,7 +1186,9 @@ void loop() {
+   g_gxDecodeThreadHandle.store(threadGetCurHandle(), std::memory_order_relaxed);
+   std::unique_lock<std::mutex> held(g_thread.lock);
+   for (;;) {
++    g_thread.renderWaiting = true;
+     g_thread.wake.wait(held, [] { return !g_thread.queue.empty(); });
++    g_thread.renderWaiting = false;
+     Packet p = std::move(g_thread.queue.front());
+     g_thread.queue.pop_front();
+     g_thread.busy = true;
+@@ -1172,12 +1202,17 @@ void loop() {
+     if (p.kind == Packet::Kind::EndFrame) {
+       ++g_thread.framesDone;
+     }
+-    if (p.bytes.capacity() != 0 && g_thread.spare.size() < 16) {
++    // (a frame queues hundreds of packets - one before every display list
++    // called - so the pool is deep enough that the game thread rarely
++    // allocates: malloc was 2% of its time with 16)
++    if (p.bytes.capacity() != 0 && g_thread.spare.size() < 512) {
+       p.bytes.clear();
+       g_thread.spare.push_back(std::move(p.bytes));
+     }
+     if (g_thread.queue.empty() || p.kind == Packet::Kind::EndFrame) {
+-      g_thread.idle.notify_all();
++      if (g_thread.gameWaiting != 0) {
++        g_thread.idle.notify_all();
++      }
+     }
+   }
+ }
+@@ -1185,11 +1220,17 @@ void loop() {
+ void push(Packet&& p) {
+   // (kept for the run rather than detached: libnx has no pthread_detach)
+   std::call_once(g_thread.started, [] { new std::thread(loop); });
++  bool wake = false;
+   {
+     std::lock_guard<std::mutex> held(g_thread.lock);
+     g_thread.queue.push_back(std::move(p));
++    wake = g_thread.renderWaiting;
++  }
++  // (a render thread not asleep looks at the queue again before it sleeps:
++  // the queue is changed and its flag read under the one lock)
++  if (wake) {
++    g_thread.wake.notify_one();
+   }
+-  g_thread.wake.notify_one();
+ }
+ 
+ // what the game thread wrote since the last packet, as a packet
+@@ -1207,12 +1248,33 @@ void push_bytes() {
+       g_thread.spare.pop_back();
+     }
+   }
++  // (some room up front when no recycled buffer was there: growing from
++  // nothing was a malloc - and its lock - a few times a batch)
++  if (g_thread.pending.capacity() == 0) {
++    g_thread.pending.reserve(4096);
++  }
+   push(std::move(p));
+ }
+ 
++}  // namespace
++
++// (for a game's own GX FIFO breakpoint) whether the render thread has run all
++// it was given - the GPU "reaching" the end of what the game thread queued.
++// The game thread's own unqueued bytes are not counted: submit() first.
++extern "C" bool WiinxGxRenderIdle() {
++  if (!kThreaded) {
++    return true;
++  }
++  std::lock_guard<std::mutex> held(g_thread.lock);
++  return g_thread.queue.empty() && !g_thread.busy;
++}
++
++namespace {
+ void wait_idle() {
+   std::unique_lock<std::mutex> held(g_thread.lock);
++  ++g_thread.gameWaiting;
+   g_thread.idle.wait(held, [] { return g_thread.queue.empty() && !g_thread.busy; });
++  --g_thread.gameWaiting;
+ }
+ }  // namespace
+ 
+@@ -1329,7 +1391,9 @@ void end_frame(uint32_t xfb) {
+   const AtomicTicks timed{g_timing.frameWait};
+   std::unique_lock<std::mutex> held(g_thread.lock);
+   ++g_thread.framesQueued;
++  ++g_thread.gameWaiting;
+   g_thread.idle.wait(held, [] { return g_thread.framesDone + 1 >= g_thread.framesQueued; });
++  --g_thread.gameWaiting;
+ }
+ 
+ wiinx::gx::State& state() { return renderer().state; }
+diff --git a/src/platform/os/os_safepoint.cpp b/src/platform/os/os_safepoint.cpp
+index 3f9e389..8bd8e93 100644
+--- a/src/platform/os/os_safepoint.cpp
++++ b/src/platform/os/os_safepoint.cpp
+@@ -20,8 +20,14 @@
+ #include "memory.h"
+ #include "os_internal.h"
+ 
++#if defined(__SWITCH__)
++#include <switch.h>
++#endif
++
+ extern "C" void SelectThread_801a9c08(CpuContext* ctx);
+ extern "C" void OS_HLE_ProcessAlarmsDeferred(int maxToProcess);
++// (os_scheduler.cpp) a game's own interrupt sources; here as a deferred poll
++extern "C" void WiinxGuestInterruptPoll(CpuContext* ctx, bool deferred) __attribute__((weak));
+ 
+ extern "C" void GuestSafePoint(CpuContext* ctx) {
+     g_guestSafePointRequest.store(0, std::memory_order_relaxed);
+@@ -29,6 +35,47 @@ extern "C" void GuestSafePoint(CpuContext* ctx) {
+     if (active || ctx == nullptr || !OS_HLE_InterruptsEnabled() || VI_HLE_IsAdvancingRetrace()) {
+         return;
+     }
++#if defined(__SWITCH__)
++    // At most every half millisecond: each service below copies the whole
++    // register file for its interrupt context and brackets a deferral, due or
++    // not, and the requests (the watchdog's, every DVD read finishing) came far
++    // more often than anything falls due - a tenth or more of a busy game
++    // thread (Sengoku Basara 2 Heroes, testing run 10). Retraces (16.7 ms),
++    // audio blocks (3 ms) and alarms keep their time; the idle loop serves
++    // them as well.
++    {
++        static uint64_t lastService = 0;
++        const uint64_t now = armGetSystemTick();
++        if (now - lastService < armNsToTicks(500000)) {
++            if (::Memory::Read32(kSchedulerReschedCounterAddr) == 0 || ctx != &GetPersistentCpuContext()) {
++                return;
++            }
++        } else {
++            lastService = now;
++            active = true;
++            VI_HLE_ProcessRetracesDeferred(1);
++            OS_HLE_ProcessAlarmsDeferred(8);
++            Audio_HLE_PollDeferred();
++            if (WiinxGuestInterruptPoll) {
++                WiinxGuestInterruptPoll(ctx, true);
++            }
++            active = false;
++        }
++    }
++    if (ctx != &GetPersistentCpuContext() || VI_HLE_IsAdvancingRetrace()) {
++        return;
++    }
++    if (::Memory::Read32(kSchedulerReschedCounterAddr) == 0) {
++        return;
++    }
++    {
++        const uint32_t r3 = ctx->gpr[3];
++        ctx->gpr[3] = 0;  // SelectThread(yield = 0): only a higher priority preempts
++        SelectThread_801a9c08(ctx);
++        ctx->gpr[3] = r3;
++    }
++    return;
++#endif
+     active = true;
+     VI_HLE_ProcessRetracesDeferred(1);
+     OS_HLE_ProcessAlarmsDeferred(8);
+@@ -37,6 +84,9 @@ extern "C" void GuestSafePoint(CpuContext* ctx) {
+     // from the idle loop, a slow frame's ~25 blocks ran back to back there and
+     // each waited for the mix of the one before.
+     Audio_HLE_PollDeferred();
++    if (WiinxGuestInterruptPoll) {
++        WiinxGuestInterruptPoll(ctx, true);
++    }
+     active = false;
+ 
+     if (ctx != &GetPersistentCpuContext() || VI_HLE_IsAdvancingRetrace()) {
+diff --git a/src/platform/os/os_scheduler.cpp b/src/platform/os/os_scheduler.cpp
+index 46e01fe..fd4af5a 100644
+--- a/src/platform/os/os_scheduler.cpp
++++ b/src/platform/os/os_scheduler.cpp
+@@ -21,6 +21,11 @@ std::atomic<uint32_t> g_switchFiberSwitchCount{0};
+ // Idle accounting, reported per frame by the [vi] line; defined in vi.cpp.
+ extern std::atomic<uint32_t> g_schedIdleEntries;
+ extern std::atomic<uint64_t> g_schedIdleUs;
++// A game's own interrupt sources, polled where the VI retrace is: from the idle
++// loop (deferred false: ctx is the idle context, as the retrace callbacks get)
++// and from a translated loop's safe point (deferred true: the game native must
++// run its handler on an interrupt context of its own, thread switches deferred).
++extern "C" void WiinxGuestInterruptPoll(CpuContext* ctx, bool deferred) __attribute__((weak));
+ // The idle loop costs ~43 ms of every ~113 ms frame, measured on hardware, and
+ // it is not all waiting: alarms, timer events and audio all run guest callbacks
+ // from in here. Split it by phase so "the scheduler is idle" can be separated
+@@ -356,6 +361,12 @@ extern "C" void SelectThread_801a9c08(CpuContext* ctx)
+                 // livelocked there with VBlank dead but the scheduler busy.
+                 SCHED_PHASE("sched idle PollRetrace");
+                 IDLE_PHASE(g_idleRetraceUs, VI_HLE_PollRetrace(cpu));
++                // A game's own interrupt sources (weak: none unless its native
++                // folder has one) - Sengoku Basara 2 Heroes' GX FIFO breakpoint,
++                // raised once the render thread has drawn the frame.
++                if (WiinxGuestInterruptPoll) {
++                    WiinxGuestInterruptPoll(cpu, false);
++                }
+                 SCHED_PHASE("sched idle ProcessSleepTimers");
+                 IDLE_PHASE(g_idleSleepTimerUs, ProcessSleepTimers(cpu));
+                 SCHED_PHASE("sched idle Audio_HLE_Poll");
+diff --git a/src/platform/system/vi.cpp b/src/platform/system/vi.cpp
+index e679315..ddff56d 100644
+--- a/src/platform/system/vi.cpp
++++ b/src/platform/system/vi.cpp
+@@ -971,6 +971,20 @@ void VI_HLE_ProcessRetracesDeferred(int maxToProcess) {
+     if (maxToProcess <= 0 || !OS_HLE_InterruptsEnabled()) {
+         return;
+     }
++#if defined(__SWITCH__)
++    // Nothing due (the usual case at a safe point): no interrupt context to
++    // copy, no deferral to bracket, no VI lock. That work, done on every safe
++    // point regardless, was a tenth of Sengoku Basara 2 Heroes' game thread in
++    // a battle (testing run 10).
++    if (const int64_t due = g_viNextRetraceDueNs.load(std::memory_order_relaxed); due != 0) {
++        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                Clock::now().time_since_epoch())
++                                .count();
++        if (now < due) {
++            return;
++        }
++    }
++#endif
+ 
+     // This entry point runs from the middle of an arbitrary translated function
+     // (GX__Begin's timing service, the host frame loop). Retrace callbacks are
+diff --git a/translator/src/Translator.Core/CodeGen/CxxLinearCodeGenerator.Locals.cs b/translator/src/Translator.Core/CodeGen/CxxLinearCodeGenerator.Locals.cs
+index 6aac3df..aed4fcc 100644
+--- a/translator/src/Translator.Core/CodeGen/CxxLinearCodeGenerator.Locals.cs
++++ b/translator/src/Translator.Core/CodeGen/CxxLinearCodeGenerator.Locals.cs
+@@ -302,14 +302,29 @@ public sealed partial class CxxLinearCodeGenerator
+         // The CFG is immutable for the whole fixpoint, so the filtered
+         // predecessor lists are built once instead of once per iteration.
+         var predecessors = new List<string>[blockCount];
++        var selfLoop = new bool[blockCount];
+         for (var i = 0; i < blockCount; i++)
+         {
+             var label = blocks[i].Label;
+             predecessors[i] = cfg.Predecessors(label)
+                 .Where(p => !p.Equals(label, StringComparison.OrdinalIgnoreCase))
+                 .ToList();
++            selfLoop[i] = cfg.Predecessors(label).Any(p => p.Equals(label, StringComparison.OrdinalIgnoreCase));
+         }
+ 
++        // Where predecessors disagree, the must-meet alone narrows a register
++        // to scalar, and the paired edges then convert with PPC_PsToScalar:
++        // ps1 is gone, and the next paired read rebuilds (ps0, ps0). A loop
++        // that keeps a pair from one iteration to the next - Sengoku Basara 2
++        // Heroes' skinning loop (0x801657C4) caches a bone matrix in f0..f7 and
++        // reloads it only when the bone changes - then multiplied by
++        // (m00, m00) instead of (m00, m01): every skinned vertex came out with
++        // y == x, and every character flattened. So a register stays a pair
++        // across a join when any predecessor has it as one and it is read as a
++        // pair before being written again (demandIn); the scalar edges widen it
++        // (x -> (x, x)), which is what the paired read did to them anyway.
++        var demandIn = ComputePairedDemandMasks(func, cfg, blockIndices);
++
+         var changed = true;
+         while (changed)
+         {
+@@ -328,10 +343,20 @@ public sealed partial class CxxLinearCodeGenerator
+                 else
+                 {
+                     newIn = outMasks[blockIndices[preds[0]]];
++                    var anyPaired = newIn;
+                     for (var p = 1; p < preds.Count; p++)
+                     {
+-                        newIn &= outMasks[blockIndices[preds[p]]];
++                        var predOut = outMasks[blockIndices[preds[p]]];
++                        newIn &= predOut;
++                        anyPaired |= predOut;
+                     }
++
++                    if (selfLoop[b])
++                    {
++                        anyPaired |= outMasks[b];
++                    }
++
++                    newIn |= anyPaired & demandIn[b];
+                 }
+ 
+                 var newOut = newIn;
+@@ -365,7 +390,14 @@ public sealed partial class CxxLinearCodeGenerator
+                                     }
+                                 }
+ 
+-                                if (allPaired)
++                                // A phi is the join itself: when the block's meet
++                                // kept the register a pair (some predecessor has
++                                // it as one and it is read as one), so does the
++                                // phi - a scalar verdict here contradicted the
++                                // edges, which then delivered the pair untouched
++                                // into a block reading it as a double (NaN and
++                                // huge vertices, testing run 10).
++                                if (allPaired || (newIn & (1u << destBit)) != 0)
+                                 {
+                                     newOut |= 1u << destBit;
+                                 }
+@@ -490,6 +522,143 @@ public sealed partial class CxxLinearCodeGenerator
+         return new PairedFlowStateMaps(inMap, outMap);
+     }
+ 
++    // Which FPRs each block will read as a pair before writing them again: a
++    // backward may-analysis on the same mask lattice (bit n is fn). A paired
++    // read is an operand of a paired-single consumer (ps_*, psq_st with w=0);
++    // a copy (fmr/ps_mr) or phi passes the demand on to its source.
++    private static uint[] ComputePairedDemandMasks(
++        IrFunction func,
++        IrCfg cfg,
++        IReadOnlyDictionary<string, int> blockIndices)
++    {
++        var blocks = func.Blocks;
++        var blockCount = blocks.Count;
++        var demandIn = new uint[blockCount];
++        var successors = new int[blockCount][];
++        for (var i = 0; i < blockCount; i++)
++        {
++            successors[i] = cfg.Successors(blocks[i].Label)
++                .Where(blockIndices.ContainsKey)
++                .Select(s => blockIndices[s])
++                .ToArray();
++        }
++
++        var changed = true;
++        while (changed)
++        {
++            changed = false;
++            for (var b = blockCount - 1; b >= 0; b--)
++            {
++                uint demand = 0;
++                foreach (var s in successors[b])
++                {
++                    demand |= demandIn[s];
++                }
++
++                var instructions = blocks[b].Instructions;
++                for (var k = instructions.Count - 1; k >= 0; k--)
++                {
++                    demand = PairedDemandTransfer(instructions[k], demand);
++                }
++
++                if (demand != demandIn[b])
++                {
++                    demandIn[b] = demand;
++                    changed = true;
++                }
++            }
++        }
++
++        return demandIn;
++    }
++
++    private static uint FprMaskBit(string? register)
++    {
++        if (string.IsNullOrWhiteSpace(register))
++        {
++            return 0u;
++        }
++
++        var bit = PairedFloatRegisterBit(register);
++        return bit < 0 ? 0u : 1u << bit;
++    }
++
++    private static uint PairedDemandTransfer(IrInstruction instruction, uint demand)
++    {
++        switch (instruction)
++        {
++            case IrPhi phi:
++                {
++                    var dest = FprMaskBit(phi.Destination);
++                    if (dest == 0)
++                    {
++                        return demand;
++                    }
++
++                    var wanted = (demand & dest) != 0;
++                    demand &= ~dest;
++                    if (wanted)
++                    {
++                        foreach (var source in phi.Sources.Values)
++                        {
++                            demand |= FprMaskBit(source);
++                        }
++                    }
++
++                    return demand;
++                }
++            case IrAssign assign:
++                {
++                    var dest = FprMaskBit(assign.Destination);
++                    if (dest == 0)
++                    {
++                        return demand;
++                    }
++
++                    var wanted = (demand & dest) != 0;
++                    demand &= ~dest;
++                    if (wanted && assign.Value.Kind == "register")
++                    {
++                        demand |= FprMaskBit(assign.Value.RegisterName);
++                    }
++
++                    return demand;
++                }
++            case IrCall call:
++                {
++                    demand &= ~FprMaskBit(call.Destination);
++                    if (IsPairedConsumerTarget(call.Target))
++                    {
++                        foreach (var argument in call.Arguments)
++                        {
++                            if (argument.Kind == "register")
++                            {
++                                demand |= FprMaskBit(argument.RegisterName);
++                            }
++                        }
++                    }
++
++                    return demand;
++                }
++            case IrIndirectCall indirectCall:
++                return demand & ~FprMaskBit(indirectCall.Destination);
++            case IrBinary binary:
++                return demand & ~FprMaskBit(binary.Destination);
++            case IrLoad load:
++                return demand & ~FprMaskBit(load.Destination);
++            case IrResolvedLoad resolvedLoad:
++                return demand & ~FprMaskBit(resolvedLoad.Destination);
++            case IrResolvedPsqLoad psqLoad:
++                return demand & ~FprMaskBit(psqLoad.Destination);
++            case IrResolvedLoadPair loadPair:
++                return demand & ~(FprMaskBit(loadPair.FirstDestination) | FprMaskBit(loadPair.SecondDestination));
++            case IrResolvedPsqStore psqStore when psqStore.W == 0 && psqStore.Source.Kind == "register":
++                return demand | FprMaskBit(psqStore.Source.RegisterName);
++            default:
++                return demand;
++        }
++    }
++
+     private static uint ClearPairedGuestScalarFloatArguments(
+         string target,
+         IReadOnlyList<IrValue> arguments,
+diff --git a/translator/tests/Translator.Tests/PairedFlowCodeGenTests.cs b/translator/tests/Translator.Tests/PairedFlowCodeGenTests.cs
+index 0279a63..1231318 100644
+--- a/translator/tests/Translator.Tests/PairedFlowCodeGenTests.cs
++++ b/translator/tests/Translator.Tests/PairedFlowCodeGenTests.cs
+@@ -53,14 +53,89 @@ public sealed class PairedFlowCodeGenTests
+         var code = new CxxLinearCodeGenerator().Emit(
+             0x80006000, new SsaTransformer().Convert(function), signature, types);
+ 
++        // The merge reads f5 as a pair, and one predecessor has it as one: the
++        // pair is kept (its ps1 intact) and the scalar edge widens to (x, x).
++        // Narrowing to scalar on the paired edge lost ps1 - characters in
++        // Sengoku Basara 2 Heroes flattened (y == x) through exactly this.
+         Assert.Contains(
+-            "f5.d = PPC_PsToScalarInline(f5.d);",
++            "f5.d = PPC_PsFromScalarInline(f5.d);",
+             code,
+             StringComparison.Ordinal);
+         Assert.Contains(
+-            "PPC_PsNegInline(PPC_PsFromScalarInline(f5.d))",
++            "PPC_PsNegInline(f5.d)",
+             code,
+             StringComparison.Ordinal);
++        Assert.DoesNotContain(
++            "f5.d = PPC_PsToScalarInline(f5.d);",
++            code,
++            StringComparison.Ordinal);
++    }
++
++    [Fact]
++    public void LoopCarriedPairSurvivesTheJoinWithTheScalarEntry()
++    {
++        // The skinning loop's shape (0x801657C4): a pair loaded on one path
++        // and kept on the other (the same bone as before) is read as a pair
++        // after the join; the entry's scalar must not narrow it.
++        var function = new IrFunction(
++            "loop_carried_pair",
++            "entry",
++            new[]
++            {
++                new IrBasicBlock("entry", new IrInstruction[]
++                {
++                    new IrJump("head")
++                }),
++                new IrBasicBlock("head", new IrInstruction[]
++                {
++                    new IrBranch("beq", "use", "reload")
++                }),
++                new IrBasicBlock("reload", new IrInstruction[]
++                {
++                    new IrCall("f0", "PPC_PsqL", new[] { IrValue.Register("r7") }),
++                    new IrJump("use")
++                }),
++                new IrBasicBlock("use", new IrInstruction[]
++                {
++                    new IrCall("f12", "PPC_PsMul", new[] { IrValue.Register("f0"), IrValue.Register("f8") }),
++                    new IrBranch("bne", "head", "exit")
++                }),
++                new IrBasicBlock("exit", new IrInstruction[]
++                {
++                    new IrReturn(null)
++                })
++            });
++        var types = new RepresentationEnvironment(new Dictionary<string, ValueRepresentation>
++        {
++            ["f0"] = ValueRepresentation.Float64,
++            ["f8"] = ValueRepresentation.Float64,
++            ["f12"] = ValueRepresentation.Float64,
++            ["r7"] = ValueRepresentation.UInt32,
++            ["cr0"] = ValueRepresentation.UInt32
++        });
++        var signature = new FunctionAbiClassification("loop_carried_pair", ValueRepresentation.Void);
++
++        var code = new CxxLinearCodeGenerator().Emit(
++            0x80006100, new SsaTransformer().Convert(function), signature, types);
++
++        Assert.DoesNotContain(
++            "f0.d = PPC_PsToScalarInline(f0.d);",
++            code,
++            StringComparison.Ordinal);
++        Assert.DoesNotContain(
++            "PPC_PsFromScalarInline(f0.d), f8",
++            code,
++            StringComparison.Ordinal);
++        // Inside the loop the pair is never reinterpreted: a widening, if any,
++        // is the scalar entry's, before the loop head. Widening on the
++        // head -> use edge read the carried pair's bits as a double (NaN and
++        // huge skinned vertices, testing run 10).
++        var head = code.IndexOf("loc_head:", StringComparison.Ordinal);
++        Assert.True(head >= 0);
++        Assert.DoesNotContain(
++            "f0.d = PPC_PsFromScalarInline(f0.d);",
++            code.Substring(head),
++            StringComparison.Ordinal);
+     }
+ 
+     [Fact]

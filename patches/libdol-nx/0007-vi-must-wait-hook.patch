@@ -1,0 +1,37 @@
+diff --git a/src/platform/system/vi.cpp b/src/platform/system/vi.cpp
+index bf7eb50..eecaafd 100644
+--- a/src/platform/system/vi.cpp
++++ b/src/platform/system/vi.cpp
+@@ -1609,8 +1609,14 @@ extern "C" void VIGetCurrentLine_HLE_801bac48(CpuContext* ctx)
+ }
+ PPC_NATIVE_OVERRIDE_VOID(801BAC48, VIGetCurrentLine_HLE_801bac48, (CpuContext* ctx), (ctx));
+ 
++// (patch 0007; a game native, weak) true while the game relies on the retrace
++// callbacks having run by the time VIWaitForRetrace returns: the wait may then
++// not be skipped for a late frame.
++extern "C" bool WiinxViMustWait() __attribute__((weak));
++
+ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
+ {
++    const auto mustWait = [] { return WiinxViMustWait != nullptr && WiinxViMustWait(); };
+     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
+ 
+     // Sleeping the guest thread needs the game's retrace queue; without it,
+@@ -1635,7 +1641,7 @@ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
+         // so plain statics are safe here.
+         static uint32_t s_lastWaitReturn = 0;
+         static bool s_waitedBefore = false;
+-        if (s_waitedBefore && retraceCount - s_lastWaitReturn >= 2u) {
++        if (s_waitedBefore && retraceCount - s_lastWaitReturn >= 2u && !mustWait()) {
+             s_lastWaitReturn = retraceCount;
+ #if defined(__SWITCH__)
+             const uint32_t skipped = g_viWaitsSkippedLate.fetch_add(1, std::memory_order_relaxed) + 1;
+@@ -1668,7 +1674,7 @@ extern "C" void VIWaitForRetrace_HLE_801b99ec(CpuContext* ctx)
+             {
+                 std::lock_guard<std::mutex> lock(g_viMutex);
+                 EnsureInitializedLocked();
+-                if (g_vi.retraceCount != retraceCount) {
++                if (g_vi.retraceCount != retraceCount && !mustWait()) {
+                     s_lastWaitReturn = g_vi.retraceCount;
+                     break;
+                 }

@@ -1,0 +1,24 @@
+diff --git a/src/platform/os/c_stdio.cpp b/src/platform/os/c_stdio.cpp
+index cd109d3..4d8c240 100644
+--- a/src/platform/os/c_stdio.cpp
++++ b/src/platform/os/c_stdio.cpp
+@@ -9,6 +9,9 @@
+ #include <sstream>
+ #include <string>
+ 
++// (patch 0006) a game native that logs what the guest writes to its console; weak.
++extern "C" void WiinxGuestConsoleWrite(const uint8_t* data, uint32_t length) __attribute__((weak));
++
+ // Hardware boundary used by the translated MetroWerks stdio implementation.
+ // The original routine forwards completed FILE-buffer writes to UART/EXI or TRK.
+ // Keep __FileWrite (0x80011620), __fwrite, and fwide translated so their buffering,
+@@ -34,6 +37,9 @@ extern "C" uint32_t ConsoleWrite_HLE_80015500(
+             Memory::Write32(lengthPtr, 0);
+             return 1;
+         }
++        if (WiinxGuestConsoleWrite != nullptr) {
++            WiinxGuestConsoleWrite(data, length);
++        }
+ 
+         return 0;
+     } catch (const Memory::AccessViolation&) {

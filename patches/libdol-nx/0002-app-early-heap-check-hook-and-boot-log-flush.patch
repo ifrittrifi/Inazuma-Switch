@@ -1,0 +1,44 @@
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index 11d871b..cddb0a2 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -1145,7 +1145,10 @@ void SwitchDurableLog(std::string_view text) noexcept {
+                                 text.find("fatal") != std::string_view::npos ||
+                                 text.find("[wd]") != std::string_view::npos ||
+                                 text.find("crash") != std::string_view::npos;
+-            if (urgent || ms - lastFlush >= 250) {
++            // Every line during the first minute: a boot that dies in its
++            // first seconds otherwise leaves an empty boot.log (the buffer
++            // went down with the process).
++            if (urgent || ms < 60000 || ms - lastFlush >= 250) {
+                 std::fflush(file);
+                 lastFlush = ms;
+             }
+@@ -2232,6 +2235,10 @@ void StartSwitchHeartbeat() {
+ }
+ #endif
+ 
++#if defined(__SWITCH__)
++extern "C" void WiinxEarlyHeapCheck(const char* stage) __attribute__((weak));
++#endif
++
+ int RuntimeMain(int argc, char** argv) {
+ #if defined(__SWITCH__)
+     // Before anything opens an SD path: create the wii-nx folders and move an
+@@ -2257,7 +2264,16 @@ int RuntimeMain(int argc, char** argv) {
+     }
+     SwitchNetLogInit();
+     StartSwitchWatchdog();
++    // A game may check its heap around the first big allocation (libnx
++    // console -> nvInitialize -> 8 MiB transfer memory); weak, so a game
++    // that defines nothing is unaffected.
++    if (WiinxEarlyHeapCheck != nullptr) {
++        WiinxEarlyHeapCheck("before consoleInit");
++    }
+     SwitchConsoleBegin();
++    if (WiinxEarlyHeapCheck != nullptr) {
++        WiinxEarlyHeapCheck("after consoleInit");
++    }
+     SwitchLoadStage(0);
+     // Into the file, which is where it can still be read: the socket is the very
+     // thing that is not working.

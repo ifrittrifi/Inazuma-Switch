@@ -1,0 +1,53 @@
+# Jalankan build Switch di server (qemu, tanpa gambar) dengan data dari release `data-uji`.
+name: simulasi
+on:
+  workflow_dispatch:
+    inputs:
+      detik: { description: "lama simulasi (detik)", default: "600" }
+      tombol: { description: "tombol, dipisah titik koma. Contoh: wait 60000; press A 200", default: "" }
+      lambat: { description: "jam konsol diperlambat N kali", default: "4" }
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Paket
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates python3 g++-aarch64-linux-gnu qemu-user
+      - name: Data dan build
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: python3 tools/ambil_uji.py /opt/sd
+      - name: Simulasi
+        shell: bash
+        env:
+          TOMBOL: ${{ inputs.tombol }}
+          DETIK: ${{ inputs.detik }}
+          PCRUN_SLOW: ${{ inputs.lambat }}
+        run: |
+          tr ';' '\n' <<< "$TOMBOL" | sed 's/^ *//' > /opt/sd/tombol.txt
+          bash sim/jalankan.sh /opt/sd /opt/sd/tombol.txt "$DETIK" > sim.log 2>&1
+          tail -c 60000 sim.log
+      - name: File kosong yang dibuka game
+        if: always()
+        shell: bash
+        run: |
+          grep -oE 'disc/files/[^ ]+' sim.log | sed 's#^disc/##' | sort -u > dibuka.txt || true
+          sort /opt/sd/kosong.txt | comm -12 - dibuka.txt | tee dibuka_kosong.txt | head -100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sim-log
+          path: |
+            sim.log
+            dibuka.txt
+            dibuka_kosong.txt
+            /opt/sd/switch/Inazuma-Switch/logs
+          if-no-files-found: warn
+          retention-days: 7
