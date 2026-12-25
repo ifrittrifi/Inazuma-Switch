@@ -43,6 +43,7 @@
 #include <map>
 #include <deque>
 #include <string>
+#include <set>
 #include <vector>
 
 static void SayGpuLeft();
@@ -665,7 +666,8 @@ static void AdaRead(int fd, uint64_t at, uint64_t n) {
         if (r != g_ada.end())
             for (const auto& x : r->second) have |= at >= x.first && at < x.second;
         static const std::string arsip = "grp.bin scn.bin scn_sh.bin ui.bin mcb1.bln";   // dilaporkan sebagai GANTI / PAKET-KOSONG
-        if (!have && arsip.find(it->second) == std::string::npos) Say("DATA-KOSONG %s offset=%llu panjang=%llu", it->second.c_str(), (unsigned long long)at, (unsigned long long)n);
+        static std::set<std::string> sudah;   // sekali per berkas
+        if (!have && arsip.find(it->second) == std::string::npos && sudah.insert(it->second).second) Say("DATA-KOSONG %s offset=%llu panjang=%llu", it->second.c_str(), (unsigned long long)at, (unsigned long long)n);
     }
     pthread_mutex_unlock(&g_adaLock);
 }

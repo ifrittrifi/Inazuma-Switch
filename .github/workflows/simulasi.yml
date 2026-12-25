@@ -38,7 +38,7 @@ jobs:
           tr ';' '\n' <<< "$TOMBOL" | sed 's/^ *//' > /opt/sd/tombol.txt
           bash sim/jalankan.sh /opt/sd /opt/sd/tombol.txt "$DETIK" > sim.log 2>&1
           L=/opt/sd/switch/Inazuma-Switch/logs
-          echo "=== sim.log ($(wc -l < sim.log) baris)"; grep -vE "buka sdmc:.*(stream|logs)" sim.log | head -c 150000
+          echo "=== sim.log ($(wc -l < sim.log) baris)"; grep -vE "buka sdmc:.*(stream|logs)" sim.log > ringkas.log || true; head -c 200000 ringkas.log
           echo; echo "=== akhir sim.log"; tail -c 40000 sim.log
           find $L -type f -printf '=== %p %s\n'
           for f in $(find $L -type f -size -3M \( -name '*.log' -o -name '*.txt' \)); do echo "=== isi $f"; head -c 60000 "$f"; echo; echo "--- akhir"; tail -c 30000 "$f"; done
