@@ -1219,6 +1219,29 @@ static void SaveProfile(const char* dir) {
     Say("profil: %u dari %u berkas ditulis ke %s", written, files, dir);
 }
 
+// Adegan game (MCHG: cur_maph 0x8050C42C, cur_mapl 0x8050C428; includes/mchg.h di strikers2013-xtreme).
+static uint32_t GuestWord(uint32_t at) {
+    static const auto it = g_byName.find("WiinxGuestRead32");
+    if (it == g_byName.end()) return 0;
+    return __builtin_bswap32(uint32_t(reinterpret_cast<uint64_t (*)(uint32_t)>(it->second)(at)));
+}
+static std::atomic<long> g_scene{-1};
+static void* SceneThread(void*) {
+    // memori game baru ada setelah game mulai membaca disc
+    while (g_readBytes < 4000000) Ms(100);
+    sleep(2);
+    uint32_t h = ~0u, l = ~0u;
+    for (;;) {
+        const uint32_t a = GuestWord(0x8050C42C), b = GuestWord(0x8050C428);
+        if (a != h || b != l) {
+            Say("ADEGAN %d/%d (gambar %lu)", int(a), int(b), (unsigned long)g_shown.load());
+            h = a, l = b;
+            g_scene = long(a) * 1000 + long(b);
+        }
+        usleep(100000);
+    }
+}
+
 static const char* g_padFile;
 static void* PadThread(void*) {
     long at = 0;
@@ -1240,6 +1263,17 @@ static void* PadThread(void*) {
                 Ms(a);
                 g_buttons = 0;
                 Ms(60);
+            } else if (sscanf(line, "until %ld %ld %ld %99s", &a, &b, &c, word) == 4) {
+                // `until MAPH MAPL DETIK TOMBOL`: tekan berulang sampai adegan itu (MAPL -1: apa saja; TOMBOL -: tanpa tombol)
+                const time_t end = time(nullptr) + c;
+                const auto there = [&] { const long s = g_scene; return s >= 0 && s / 1000 == a && (b < 0 || s % 1000 == b); };
+                while (!there() && time(nullptr) < end) {
+                    g_buttons = ButtonsOf(word);
+                    Ms(150);
+                    g_buttons = 0;
+                    Ms(700);
+                }
+                Say("until %ld/%ld: %s", a, b, there() ? "SAMPAI" : "WAKTU HABIS");
             } else if (sscanf(line, "wait %ld", &a) == 1) {
                 Ms(a);
             } else if (sscanf(line, "lstick %ld %ld %ld", &a, &b, &c) == 3) {
@@ -1604,6 +1638,7 @@ int main(int argc, char** argv) {
     pthread_t helper;
     pthread_create(&helper, nullptr, PadThread, nullptr);
     pthread_create(&helper, nullptr, StatusThread, nullptr);
+    pthread_create(&helper, nullptr, SceneThread, nullptr);
 
     // (x1 = -1 is how a homebrew loader says "this is a .nro", see _start)
     struct Boot {
