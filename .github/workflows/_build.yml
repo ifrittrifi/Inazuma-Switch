@@ -38,7 +38,7 @@ jobs:
           restore-keys: ccache-
       - name: Toolkit
         shell: bash
-        run: PATH=/opt/devkitpro/tools/bin:$PATH bash tools/setup.sh "$NX"
+        run: PATH=/opt/devkitpro/tools/bin:$PATH bash tools/setup.sh "$NX" "${{ inputs.mode }}"
       - name: Terjemahkan dan bangun
         id: bangun
         shell: bash

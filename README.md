@@ -33,5 +33,6 @@ sdmc:/switch/Inazuma-Switch/
 ## Asal
 
 - Toolkit: [nx-mod/libdol-nx](https://github.com/nx-mod/libdol-nx), libwii-nx.
-- `patches/`, `sim/pcrun.cpp`, `tools/build-uam.sh` dan pola `port/native/`: [aryajf/basara-3-nx](https://github.com/aryajf/basara-3-nx) (GPL-3.0-or-later).
+- `patches/uam.patch`: [nx-mod/haloce-nx](https://github.com/nx-mod/haloce-nx).
+- `patches/libdol-nx`, `patches/libwii-nx`, `sim/pcrun.cpp`, `tools/build-uam.sh` dan pola `port/native/`: [aryajf/basara-3-nx](https://github.com/aryajf/basara-3-nx) (GPL-3.0-or-later).
 - Metode simulasi dan workflow: ifrittrifi/Rune-Frontier.

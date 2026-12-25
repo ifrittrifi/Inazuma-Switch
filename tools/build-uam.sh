@@ -36,13 +36,13 @@ python3 -c "import mako" 2>/dev/null || { echo "missing: python3-mako" >&2; exit
 [ -x "$BIN/aarch64-none-elf-gcc" ] || { echo "devkitA64 not found at $BIN" >&2; exit 1; }
 
 mkdir -p "$(dirname "$PATCH")" "$(dirname "$UAM_DIR")" "$BUILD_DIR"
-[ -f "$PATCH" ] || curl -fsSL -o "$PATCH" "$PATCH_URL"
+cp "$(cd "$(dirname "$0")/.." && pwd)/patches/uam.patch" "$PATCH"   # salinan dari $PATCH_URL
 
 marker="$UAM_COMMIT $(sha256sum "$PATCH" | cut -d' ' -f1)"
 if [ ! -f "$UAM_DIR/.patched" ] || [ "$(cat "$UAM_DIR/.patched")" != "$marker" ]; then
     rm -rf "$UAM_DIR"
     git init -q "$UAM_DIR"
-    git -C "$UAM_DIR" fetch -q --depth 1 "$UAM_URL" "$UAM_COMMIT"
+    for i in 1 2 3 4 5; do git -C "$UAM_DIR" fetch -q --depth 1 "$UAM_URL" "$UAM_COMMIT" && break; sleep 10; done
     git -C "$UAM_DIR" checkout -q FETCH_HEAD
     git -C "$UAM_DIR" apply "$PATCH"
     echo "$marker" > "$UAM_DIR/.patched"

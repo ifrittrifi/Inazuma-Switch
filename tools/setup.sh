@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Siapkan toolkit nx-mod (dipin) dengan patch dari basara-3-nx: tools/setup.sh <nx>
+# Siapkan toolkit nx-mod (dipin) dengan patch dari basara-3-nx: tools/setup.sh <nx> [terjemah]
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd); NX=$1
 : "${DEVKITPRO:=/opt/devkitpro}"; export DEVKITPRO
 rm -rf "$NX/libdol-nx" "$NX/libwii-nx" "$NX/wii-nx" "$NX/aurora-wiicompiled"; mkdir -p "$NX"
 ambil() {
     git init -q "$NX/$1"
-    for i in 1 2 3; do git -C "$NX/$1" fetch -q --depth 1 "https://github.com/nx-mod/$1.git" "$2" && break; sleep 5; done
+    for i in 1 2 3 4 5; do git -C "$NX/$1" fetch -q --depth 1 "https://github.com/nx-mod/$1.git" "$2" && break; sleep 10; done
     git -C "$NX/$1" checkout -q "$2"; echo "$1 $2"
 }
 ambil libdol-nx 2f8b8cbd5cd0ec93225de8821594130125bf7f66
@@ -19,4 +19,5 @@ done
 # ccache lewat WIINX_LAUNCHER (wiinx-build aslinya hanya mengenal distcc)
 sed -i 's/^launcher=$/launcher=${WIINX_LAUNCHER:-}/' "$NX/libdol-nx/tools/wiinx-build"
 grep -q 'WIINX_LAUNCHER' "$NX/libdol-nx/tools/wiinx-build"
+[ "${2:-}" = terjemah ] && exit 0   # penerjemahan tidak memakai UAM
 [ -f "$NX/haloce-nx/build/switch/uam/libuam.a" ] || bash "$repo/tools/build-uam.sh" "$NX"
