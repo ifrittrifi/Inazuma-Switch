@@ -664,7 +664,8 @@ static void AdaRead(int fd, uint64_t at, uint64_t n) {
         auto r = g_ada.find(it->second);
         if (r != g_ada.end())
             for (const auto& x : r->second) have |= at >= x.first && at < x.second;
-        if (!have) Say("DATA-KOSONG %s offset=%llu panjang=%llu", it->second.c_str(), (unsigned long long)at, (unsigned long long)n);
+        static const std::string arsip = "grp.bin scn.bin scn_sh.bin ui.bin mcb1.bln";   // dilaporkan sebagai GANTI / PAKET-KOSONG
+        if (!have && arsip.find(it->second) == std::string::npos) Say("DATA-KOSONG %s offset=%llu panjang=%llu", it->second.c_str(), (unsigned long long)at, (unsigned long long)n);
     }
     pthread_mutex_unlock(&g_adaLock);
 }
@@ -1279,6 +1280,28 @@ static uint32_t GuestWord(uint32_t at) {
     return __builtin_bswap32(uint32_t(reinterpret_cast<uint64_t (*)(uint32_t)>(it->second)(at)));
 }
 static std::atomic<long> g_scene{-1};
+static bool GuestPoke(uint32_t at, uint32_t word) {
+    auto wr = g_byName.find("WiinxGuestWrite32");
+    if (wr == g_byName.end() || at < 0x80000000u || at >= 0x94000000u) return false;
+    reinterpret_cast<void (*)(uint32_t, uint64_t)>(wr->second)(at, __builtin_bswap32(word));
+    return true;
+}
+static uint32_t GuestWordOk(uint32_t at) { return at >= 0x80000000u && at < 0x94000000u && !(at & 3) ? GuestWord(at) : 0; }
+// `belok H L H2 L2 ALAMAT KATA`: begitu game meminta adegan H/L, ganti tujuannya dan isi satu kata memori.
+struct Belok { long h, l, h2, l2, at, word; };
+static std::vector<Belok> g_belok;
+static pthread_mutex_t g_belokLock = PTHREAD_MUTEX_INITIALIZER;
+// Tugas teratas menu (11_stMenuWork di r13-27096: dua cTASK) supaya terlihat layar mana yang menunggu.
+static void TugasMenu() {
+    static uint32_t lalu[2];
+    const uint32_t kerja = GuestWordOk(0x8050DA28);
+    for (int i = 0; i < 2; ++i) {
+        const uint32_t t = kerja ? GuestWordOk(kerja + 4 * i) : 0;
+        const uint32_t n = t ? GuestWordOk(t + 12) : 0, max = t ? GuestWordOk(t + 16) : 0;
+        const uint32_t f = t && n < max && max < 64 ? GuestWordOk(GuestWordOk(t) + n * 12) : 0;
+        if (f != lalu[i]) Say("TUGAS%d %08x (gambar %lu)", i, lalu[i] = f, (unsigned long)g_shown.load());
+    }
+}
 static void* SceneThread(void*) {
     // memori game baru ada setelah game mulai membaca disc
     while (g_readBytes < 4000000) Ms(100);
@@ -1289,9 +1312,19 @@ static void* SceneThread(void*) {
         if (a != h || b != l) {
             Say("ADEGAN %d/%d (gambar %lu)", int(a), int(b), (unsigned long)g_shown.load());
             h = a, l = b;
+            pthread_mutex_lock(&g_belokLock);
+            for (const Belok& x : g_belok)
+                if (x.h == long(a) && x.l == long(b)) {
+                    if (x.at) GuestPoke(uint32_t(x.at), uint32_t(x.word));
+                    const bool ok = GuestPoke(0x8050C42C, uint32_t(x.h2)) && GuestPoke(0x8050C428, uint32_t(x.l2));
+                    Say("BELOK %ld/%ld -> %ld/%ld%s", x.h, x.l, x.h2, x.l2, ok ? "" : " GAGAL");
+                    break;
+                }
+            pthread_mutex_unlock(&g_belokLock);
             g_scene = long(a) * 1000 + long(b);
         }
-        usleep(100000);
+        if (a == 2) TugasMenu();
+        usleep(20000);
     }
 }
 
@@ -1327,6 +1360,10 @@ static void* PadThread(void*) {
                     Ms(700);
                 }
                 Say("until %ld/%ld: %s", a, b, there() ? "SAMPAI" : "WAKTU HABIS");
+            } else if (Belok x{}; sscanf(line, "belok %ld %ld %ld %ld %lx %lx", &x.h, &x.l, &x.h2, &x.l2, &x.at, &x.word) >= 4) {
+                pthread_mutex_lock(&g_belokLock);
+                g_belok.push_back(x);
+                pthread_mutex_unlock(&g_belokLock);
             } else if (sscanf(line, "wait %ld", &a) == 1) {
                 Ms(a);
             } else if (sscanf(line, "lstick %ld %ld %ld", &a, &b, &c) == 3) {
