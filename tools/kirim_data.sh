@@ -39,7 +39,7 @@ kirim() {   # kirim <file>
   echo "GAGAL mengunggah $n. Jalankan lagi skrip ini untuk melanjutkan."; exit 1
 }
 T="$HOME/kecil.tar"
-find . -type f ! -path './stream/*' ! \( -maxdepth 1 -size +20000k \) | sort > "$HOME/kecil.txt"
+find . -type f ! -path './stream/*' ! \( -size +20000k ! -path './*/*' \) | sort > "$HOME/kecil.txt"
 tar cf "$T" --sort=name --mtime=@0 --owner=0 --group=0 -T "$HOME/kecil.txt" 2>/dev/null || tar cf "$T" -T "$HOME/kecil.txt"
 kirim "$T"; rm -f "$T" "$HOME/kecil.txt"
 for f in *; do [ -f "$f" ] && [ "$(stat -c %s "$f")" -gt 20480000 ] && kirim "$f"; done
