@@ -21,5 +21,14 @@
  "PSMTXScale": null,
  "PSMTXScaleApply": null,
  "PSMTXTrans": null,
- "PSMTXTransApply": null
+ "PSMTXTransApply": null,
+ "WPADSetExtensionCallback_HLE": "0x802DF180",
+ "WPADSetSamplingCallback_HLE": "0x802DF060",
+ "WPADGetDataFormat_HLE": "0x802DF1E0",
+ "WPADSetDataFormat_HLE": "0x802DF230",
+ "WPADGetInfoAsync_HLE": "0x802DF350",
+ "WPADControlMotor_HLE": "0x802DF570",
+ "WPADControlLed_HLE": "0x802DF6C0",
+ "WPADGetStatus_HLE": "0x802DD8C0",
+ "NANDGetLengthAsync_HLE": "0x802D42F0"
 }
