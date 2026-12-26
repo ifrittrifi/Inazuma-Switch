@@ -2,6 +2,8 @@
 name: translate
 on:
   workflow_dispatch:   # hanya manual
+    inputs:
+      fungsi: { description: "cetak hasil terjemahan fungsi ini (alamat, dipisah spasi)", default: "" }
 permissions:
   contents: read
 jobs:
@@ -45,3 +47,8 @@ jobs:
             translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
             || { tail -n 80 "$GITHUB_WORKSPACE/translate.log"; exit 1; }
           tail -n 15 "$GITHUB_WORKSPACE/translate.log"; ls build/inazuma/functions | wc -l
+
+      - name: Cetak fungsi
+        if: ${{ inputs.fungsi != '' }}
+        env: { FUNGSI: "${{ inputs.fungsi }}" }
+        run: for f in $FUNGSI; do echo "=== $f"; cat wc/build/inazuma/functions/*$f*.cpp; done
