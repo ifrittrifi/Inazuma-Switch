@@ -929,7 +929,8 @@ bool CreateObjects() {
   const VkPushConstantRange point{VK_SHADER_STAGE_VERTEX_BIT, 0, 4}, color{VK_SHADER_STAGE_FRAGMENT_BIT, 16, 16};
   VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 2, sets, 1, &point};
   if (!Check(vkCreatePipelineLayout_(g.device, &pl, nullptr, &g.layout), "layout pipeline")) return false;
-  pl.setLayoutCount = 0, pl.pPushConstantRanges = &color;
+  const VkPushConstantRange both[2] = {point, color};
+  pl.setLayoutCount = 0, pl.pushConstantRangeCount = 2, pl.pPushConstantRanges = both;
   if (!Check(vkCreatePipelineLayout_(g.device, &pl, nullptr, &g.clearLayout), "layout hapus")) return false;
   const VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 128};
   const VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 64, 1, &ps};
@@ -1009,7 +1010,8 @@ void dkDeviceDestroy(DkDevice d) {
   g.samplers.clear();
   vkDestroyShaderModule_(g.device, g.clearVertex.module, nullptr);
   vkDestroyShaderModule_(g.device, g.clearFragment.module, nullptr);
-  for (DkMemBlock b : {g.quads, g.whiteBlock, g.whiteData}) if (b) dkMemBlockDestroy(b);
+  // (semua yang masih ada, juga EFB milik renderer: tidak boleh ada memori GPU tertinggal saat kembali ke hbmenu)
+  for (size_t i = 1; i < g.blocks.size(); i++) if (g.blocks[i]) dkMemBlockDestroy(g.blocks[i]);
   vkDestroyPipelineCache_(g.device, g.cache, nullptr);
   vkDestroyDescriptorPool_(g.device, g.pool, nullptr);
   vkDestroyPipelineLayout_(g.device, g.layout, nullptr);
@@ -1031,7 +1033,9 @@ void dkQueueDestroy(DkQueue q) { delete q; }
 void dkQueueWaitIdle(DkQueue) {
   Submit(VK_NULL_HANDLE, VK_NULL_HANDLE);
   Check(vkDeviceWaitIdle_(g.device), "vkDeviceWaitIdle");
-  Recycle(g.serial + 1);
+  // (juga yang dikirim sesudah pagar terakhir: semuanya sudah selesai)
+  for (const auto& [cmd, serial] : g.running) g.freeCommands.push_back(cmd);
+  g.running.clear();
 }
 void dkQueueSubmitCommands(DkQueue, DkCmdList list) {
   if (!list) return;
@@ -1505,6 +1509,8 @@ void dkCmdBufClearColorFloat(DkCmdBuf c, uint32_t, uint32_t mask, float r, float
     vkCmdSetColorBlendEquation_(cmd, 0, 1, &e);
     vkCmdSetColorWriteMask_(cmd, 0, 1, &attachment.colorWriteMask);
   }
+  const float point = 1;
+  vkCmdPushConstants_(cmd, g.clearLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof point, &point);
   vkCmdPushConstants_(cmd, g.clearLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 16, sizeof value, value);
   vkCmdDraw_(cmd, 3, 1, 0, 0);
   c->dirty = DkVkCmdBuf::kAll;
