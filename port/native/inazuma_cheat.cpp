@@ -20,7 +20,10 @@ namespace {
 struct Setelan {
     double petir = 0, api = 0, tp = 0;  // persen dari maksimum per detik; 0 = mati
     bool karakter = false, jurus = false;
+    int64_t uang = -1;  // -1 = mati
 };
+
+constexpr const char* kKeteranganUang = "# Angka = jumlah uang (0 sampai 99999999), tanpa titik atau koma. false = mati.";
 
 constexpr const char* kBagianCheat =
     "\n[cheat]\n"
@@ -31,7 +34,9 @@ constexpr const char* kBagianCheat =
     "regen_tp = false\n"
     "# true = terbuka. Menjadi permanen setelah game di-save.\n"
     "unlock_all_character = false\n"
-    "unlock_all_hissatsu = false\n";
+    "unlock_all_hissatsu = false\n"
+    "# Angka = jumlah uang (0 sampai 99999999), tanpa titik atau koma. false = mati.\n"
+    "money = false\n";
 
 std::string Rapi(std::string s) {
     const size_t a = s.find_first_not_of(" \t\r\"'"), b = s.find_last_not_of(" \t\r\"'");
@@ -43,6 +48,14 @@ double Persen(const std::string& nilai) {
     return std::isfinite(v) ? std::clamp(v, 0.0, 100.0) : 0.0;
 }
 
+// Hanya angka bulat; tulisan lain (false, 1.000, -5) berarti mati. Batas atas sama dengan Savedata_SetInazmaPoint.
+int64_t Uang(const std::string& nilai) {
+    if (nilai.empty() || nilai.find_first_not_of("0123456789") != std::string::npos) {
+        return -1;
+    }
+    return nilai.size() > 12 ? 99999999 : std::min<int64_t>(std::strtoll(nilai.c_str(), nullptr, 10), 99999999);
+}
+
 // Membaca bagian [cheat] dan resolusi. Kunci lama resolution_multiplier diganti namanya menjadi resolution,
 // dan yang belum ada di file ditambahkan.
 Setelan Muat(double& resolusi) {
@@ -50,7 +63,7 @@ Setelan Muat(double& resolusi) {
     Setelan s;
     std::vector<std::string> isi;
     std::string bagian;
-    bool adaCheat = false, adaResolusi = false;
+    bool adaCheat = false, adaResolusi = false, adaUang = false;
     size_t barisLama = 0, akhirVideo = 0;  // 1 + nomor baris, 0 = tidak ada
     std::string nilaiLama;
     {
@@ -82,9 +95,13 @@ Setelan Muat(double& resolusi) {
             else if (kunci == "regen_tp") s.tp = Persen(nilai);
             else if (kunci == "unlock_all_character") s.karakter = nilai == "true";
             else if (kunci == "unlock_all_hissatsu") s.jurus = nilai == "true";
+            else if (kunci == "money") {
+                s.uang = Uang(nilai);
+                adaUang = true;
+            }
         }
     }
-    if (adaCheat && adaResolusi && barisLama == 0) {
+    if (adaCheat && adaUang && adaResolusi && barisLama == 0) {
         return s;
     }
     if (!adaResolusi) {
@@ -101,6 +118,13 @@ Setelan Muat(double& resolusi) {
         }
     } else if (barisLama != 0) {
         isi.erase(isi.begin() + static_cast<std::ptrdiff_t>(barisLama) - 1);
+    }
+    if (adaCheat && !adaUang) {
+        const auto judul = std::find_if(isi.begin(), isi.end(), [](const std::string& baris) {
+            const std::string b = Rapi(baris.substr(0, baris.find('#')));
+            return b.size() > 2 && b.front() == '[' && b.back() == ']' && Rapi(b.substr(1, b.size() - 2)) == "cheat";
+        });
+        isi.insert(judul + 1, {kKeteranganUang, "money = false"});
     }
     std::ofstream file(lokasi, std::ios::trunc);
     for (const std::string& baris : isi) {
@@ -218,8 +242,8 @@ void IsiSedetik(const Setelan& s) {
     }
 }
 
-// ---- Unlock: bendera ditulis ke data save yang sedang dimuat di memori ----
-// Game menyalin data ini ke slot hanya saat menyimpan, jadi tanpa save bendera hilang saat game ditutup
+// ---- Unlock dan uang: ditulis ke data save yang sedang dimuat di memori ----
+// Game menyalin data ini ke slot hanya saat menyimpan, jadi tanpa save perubahan hilang saat game ditutup
 // atau slot dimuat ulang.
 
 constexpr uint32_t kSave = 0x80526100u;          // g_Savedata_Usr
@@ -270,9 +294,12 @@ bool KarakterSah(uint32_t tabel, uint32_t id) {
            static_cast<int32_t>(Memory::Read32(e + 276u)) >= 0;
 }
 
-void Buka(const Setelan& s) {
+void IsiSave(const Setelan& s) {
     if (Memory::Read32(kSave + 4u) != kUkuranSave) {
         return;
+    }
+    if (s.uang >= 0) {
+        Memory::Write32(kSave + 476u, static_cast<uint32_t>(s.uang));  // Savedata_SetInazmaPoint
     }
     const uint32_t tabel = Memory::Read32(kGlobal - 23212u);
     for (uint32_t id = 1; s.karakter && tabel != 0 && id < 412; ++id) {
@@ -298,8 +325,8 @@ void TiapGambar(CpuContext*) {
     const auto kini = Jam::now();
     const auto selang = std::min<Jam::duration>(kini - terakhir, std::chrono::milliseconds(250));
     terakhir = kini;
-    if (s.karakter || s.jurus) {
-        Buka(s);
+    if (s.karakter || s.jurus || s.uang >= 0) {
+        IsiSave(s);
     }
     if (s.petir <= 0 && s.api <= 0 && s.tp <= 0) {
         return;

@@ -12,6 +12,7 @@ Setelan di `sdmc:/switch/Inazuma-Switch/config.toml` (dibaca saat game dibuka):
 - `[video] resolution`: `2` = 1280x960 (bawaan), `1` = 640x480, `0` = ikut layar (1280x720 handheld, 1920x1080 dock).
 - `[cheat] regen_lightning_gauge`, `regen_fire_gauge`, `regen_tp`: angka = persen dari maksimum per detik, `false` = mati. Hanya untuk tim yang dimainkan manusia.
 - `[cheat] unlock_all_character`, `unlock_all_hissatsu`: `true` / `false`. Ikut tersimpan saat game di-save; tanpa save tidak tersimpan.
+- `[cheat] money`: angka = jumlah uang (0 sampai 99999999), selalu ditahan di angka itu; `false` = mati. Tersimpan hanya bila game di-save.
 
 ## Workflow (semua manual)
 
