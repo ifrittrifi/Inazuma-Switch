@@ -6,7 +6,7 @@
 <game> berisi sys/main.dol, files/Code/CustomCode.bin dan files/InazumaWii.elf (dari disc sendiri).
 Di Wii, loader Kamek di main.dol membaca CustomCode.bin saat boot, menaruhnya di heap, lalu menambal kode
 game. Kode hasil rekompilasi tidak bisa ditambal saat jalan, jadi langkah yang sama dilakukan di sini pada
-alamat tetap BASE (sesudah stack, sebelum arena MEM1); native/inazuma_boot.cpp menaikkan awal arena.
+alamat tetap BASE (sesudah stack, sebelum arena MEM1); runtime/alamat.h (kArenaLo) menaikkan awal arena.
 Nama dan awal fungsi dari tabel simbol InazumaWii.elf.
 """
 import struct, sys
@@ -171,10 +171,21 @@ def main(game, out_dol, out_map):
                 if w >> 26 == 18 and not w & 1: break
             elif w == 0x4E800020 or w == 0x4E800420: break
             a += 4
-    all_ = {**starts, **resume, **caves, **entries}
+    # Tujuan bl yang bukan awal simbol (pintu masuk _savegpr_NN dan kawan-kawan) juga awal fungsi.
+    masuk = {}
+    for lo, hi in (INIT, TEXT):
+        for a in range(lo, hi & ~3, 4):
+            w = dol.rd(a)
+            if w >> 26 == 18 and w & 1:
+                t = branch(w, a)
+                if INIT[0] <= t < INIT[1] or TEXT[0] <= t < TEXT[1]: masuk[t] = "masuk_%x" % t
+    all_ = {**masuk, **starts, **resume, **caves, **entries}
     Path(out_dol).write_bytes(dol.b)
     Path(out_map).write_text("".join(f"{a:08x} {n}\n" for a, n in sorted(all_.items())))
     arena = stub + 32
+    import re
+    alamat = (Path(__file__).resolve().parent.parent/"runtime/alamat.h").read_text()
+    if int(re.search(r"kArenaLo = (0x[0-9A-F]+)", alamat)[1], 16) != arena: sys.exit(f"kArenaLo di alamat.h harus 0x{arena:08X}")
     print(f"mod: {count} perintah, kode {size:#x} + bss {bss:#x} di {BASE:08X}; awal arena MEM1 {arena:08X}")
     print(f"fungsi: {len(starts)} dari ELF, {len(entries)} mod, {len(caves)} gua ENG, {len(resume)} titik lanjut")
     dead = [a for a in range(BASE, text_end, 4) if a not in seen]

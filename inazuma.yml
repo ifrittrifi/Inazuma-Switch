@@ -1,0 +1,35 @@
+schema_version: 1
+workspace_root: ../..
+
+project:
+  id: inazuma-s5sjhx
+  display_name: Inazuma Eleven GO Strikers 2013 Xtreme
+
+memory:
+  base: 0x80000000
+  size: 0x01800000
+  sda_base: 0x80514400    # r13
+  sda2_base: 0x805167E0   # r2
+
+inputs:
+  # main.dol disc + mod Xtreme, dirangkai tools/gabung_mod.py
+  dol:
+    path: "%RECOMP_GENERIC_DOL%"
+
+translation:
+  function_map:
+    path: projects/inazuma/inazuma-map.txt
+  allow_unsupported_instructions: false
+
+runtime:
+  native_abi_directories: []
+  # Folder kosong. Bawaannya runtime/src: daftar fungsi pengganti Mario Kart Wii, yang alamatnya di game ini
+  # milik fungsi lain, sehingga panggilannya diterjemahkan salah.
+  native_registration_root: projects/inazuma/native/src
+
+output:
+  root: build/inazuma
+  functions: functions
+  runtime_config: RuntimeConfig.h
+  data_initializer: data_sections_init.cpp
+  base_manifest: base/base_manifest.json

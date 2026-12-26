@@ -1,10 +1,11 @@
-# Hanya kompilasi yang berubah (pakai cache objek).
+# Hanya yang berubah dikompilasi ulang (objek lama diambil dari cache).
 name: no-cache-build
 on:
-  workflow_dispatch:
+  workflow_dispatch:   # hanya manual
 permissions:
   contents: read
 jobs:
   build:
     uses: ./.github/workflows/_build.yml
-    with: { cache: true, mode: penuh }
+    with:
+      incremental: true

@@ -1,10 +1,54 @@
-# Terjemahkan kode game saja, untuk memeriksa sebelum build penuh.
+# Terjemahkan kode game saja, untuk memeriksa sebelum build.
 name: translate
 on:
-  workflow_dispatch:
+  workflow_dispatch:   # hanya manual
+    inputs:
+      fungsi: { description: "cetak hasil terjemahan fungsi ini (alamat, dipisah spasi)", default: "" }
 permissions:
   contents: read
 jobs:
-  build:
-    uses: ./.github/workflows/_build.yml
-    with: { cache: false, mode: terjemah }
+  translate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Ambil repo sendiri
+        uses: actions/checkout@v4
+        with:
+          path: mine
+          persist-credentials: false
+
+      - name: Ambil WiiCompiled (dipin)
+        uses: actions/checkout@v4
+        with:
+          repository: patchzyy/Wiicompiled
+          ref: 77b333e271fe48c5ae5d3037e72730fd24bb9250
+          path: wc
+          persist-credentials: false
+
+      - name: Tambal akses memori WiiCompiled
+        run: python3 mine/tools/patch_wc.py wc
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Rekompilasi main.dol
+        shell: bash
+        env:
+          RECOMP_GENERIC_DOL: ${{ runner.temp }}/out/romfs/main.dol
+        run: |
+          set -euo pipefail
+          mkdir -p wc/projects/inazuma/native/src "$RUNNER_TEMP/out/romfs"
+          python3 mine/tools/gabung_mod.py mine/game "$RECOMP_GENERIC_DOL" wc/projects/inazuma/inazuma-map.txt
+          cp mine/inazuma.yml wc/projects/inazuma/
+          cd wc
+          dotnet build translator/src/Translator.Cli/Translator.Cli.csproj -c Release > "$RUNNER_TEMP/dotnet.log" || { cat "$RUNNER_TEMP/dotnet.log"; exit 1; }
+          dotnet translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll \
+            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
+            || { tail -n 80 "$GITHUB_WORKSPACE/translate.log"; exit 1; }
+          tail -n 15 "$GITHUB_WORKSPACE/translate.log"; ls build/inazuma/functions | wc -l
+
+      - name: Cetak fungsi
+        if: ${{ inputs.fungsi != '' }}
+        env: { FUNGSI: "${{ inputs.fungsi }}" }
+        run: for f in $FUNGSI; do echo "=== $f"; cat wc/build/inazuma/functions/*$f*.cpp; done
