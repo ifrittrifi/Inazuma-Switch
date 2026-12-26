@@ -46,7 +46,7 @@
 1718976	files/save.sav
 212090880	files/scn.bin
 203030528	files/scn_sh.bin
-271264	files/strap.bin
+1075200	files/strap.bin
 3984224	files/stream/01_KOGARASHI_SOU_NO_ASA.brstm
 4460928	files/stream/02_RAIMON_SOCCER_BU.brstm
 4036832	files/stream/14_SINSEI_RAIMON_SOCCER_BU.brstm
