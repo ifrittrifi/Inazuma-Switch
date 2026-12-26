@@ -146,6 +146,7 @@ struct Belok { long h, l, h2, l2, at, kata; };
 static Belok g_belok[8];
 static volatile int g_nbelok;
 void sim_adegan(uint32_t &h, uint32_t &l) {
+    host_log("[skrip] minta adegan %d/%d, stadion %u peta %u", int(h), int(l), word(0x807B1978), word(0x807B197C));
     for (int i = 0; i < g_nbelok; i++) {
         const Belok &b = g_belok[i];
         if (b.h != int(h) || b.l != int(l)) continue;
