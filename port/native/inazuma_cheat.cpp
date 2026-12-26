@@ -1,6 +1,6 @@
-// Cheat dan resolusi bawaan, diatur di config.toml ([cheat] dan [video] resolution_multiplier).
+// Cheat dan resolusi bawaan, diatur di config.toml ([cheat] dan [video] resolution).
 // Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint, MI_calTensionGauge,
-// Savedata_ChkPlayerFlag, Savedata_ChkWazaEnableFlag, ChkPlyIDEnableScout.
+// Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout.
 //   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
 #include "hle_stubs.h"
 #include "memory.h"
@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -28,7 +29,7 @@ constexpr const char* kBagianCheat =
     "regen_lightning_gauge = false\n"
     "regen_fire_gauge = false\n"
     "regen_tp = false\n"
-    "# true = aktif, false = mati. Save tidak diubah.\n"
+    "# true = terbuka. Menjadi permanen setelah game di-save.\n"
     "unlock_all_character = false\n"
     "unlock_all_hissatsu = false\n";
 
@@ -42,47 +43,84 @@ double Persen(const std::string& nilai) {
     return std::isfinite(v) ? std::clamp(v, 0.0, 100.0) : 0.0;
 }
 
-// Membaca bagian [cheat]; false bila bagian itu belum ada di file.
-bool Baca(Setelan& s) {
-    std::ifstream file(RuntimeConfigFile::ResolveConfigPath());
-    std::string baris, bagian;
-    bool ada = false;
-    while (std::getline(file, baris)) {
-        baris = Rapi(baris.substr(0, baris.find('#')));
-        if (baris.size() > 2 && baris.front() == '[' && baris.back() == ']') {
-            bagian = Rapi(baris.substr(1, baris.size() - 2));
-            ada = ada || bagian == "cheat";
-            continue;
+// Membaca bagian [cheat] dan resolusi. Kunci lama resolution_multiplier diganti namanya menjadi resolution,
+// dan yang belum ada di file ditambahkan.
+Setelan Muat(double& resolusi) {
+    const auto lokasi = RuntimeConfigFile::ResolveConfigPath();
+    Setelan s;
+    std::vector<std::string> isi;
+    std::string bagian;
+    bool adaCheat = false, adaResolusi = false;
+    size_t barisLama = 0, akhirVideo = 0;  // 1 + nomor baris, 0 = tidak ada
+    std::string nilaiLama;
+    {
+        std::ifstream file(lokasi);
+        for (std::string asli; std::getline(file, asli);) {
+            isi.push_back(asli);
+            const std::string baris = Rapi(asli.substr(0, asli.find('#')));
+            if (baris.size() > 2 && baris.front() == '[' && baris.back() == ']') {
+                bagian = Rapi(baris.substr(1, baris.size() - 2));
+                adaCheat = adaCheat || bagian == "cheat";
+                if (bagian == "video") akhirVideo = isi.size();
+                continue;
+            }
+            const size_t sama = baris.find('=');
+            if (sama == std::string::npos) {
+                continue;
+            }
+            const std::string kunci = Rapi(baris.substr(0, sama)), nilai = Rapi(baris.substr(sama + 1));
+            if (bagian == "video" && kunci == "resolution") {
+                resolusi = std::strtod(nilai.c_str(), nullptr);
+                adaResolusi = true;
+            } else if (bagian == "video" && kunci == "resolution_multiplier") {
+                barisLama = isi.size();
+                nilaiLama = nilai;
+            } else if (bagian != "cheat") {
+                continue;
+            } else if (kunci == "regen_lightning_gauge") s.petir = Persen(nilai);
+            else if (kunci == "regen_fire_gauge") s.api = Persen(nilai);
+            else if (kunci == "regen_tp") s.tp = Persen(nilai);
+            else if (kunci == "unlock_all_character") s.karakter = nilai == "true";
+            else if (kunci == "unlock_all_hissatsu") s.jurus = nilai == "true";
         }
-        const size_t sama = baris.find('=');
-        if (bagian != "cheat" || sama == std::string::npos) {
-            continue;
-        }
-        const std::string kunci = Rapi(baris.substr(0, sama)), nilai = Rapi(baris.substr(sama + 1));
-        if (kunci == "regen_lightning_gauge") s.petir = Persen(nilai);
-        else if (kunci == "regen_fire_gauge") s.api = Persen(nilai);
-        else if (kunci == "regen_tp") s.tp = Persen(nilai);
-        else if (kunci == "unlock_all_character") s.karakter = nilai == "true";
-        else if (kunci == "unlock_all_hissatsu") s.jurus = nilai == "true";
     }
-    return ada;
+    if (adaCheat && adaResolusi && barisLama == 0) {
+        return s;
+    }
+    if (!adaResolusi) {
+        // Nilai lama hanya dipakai bila file sudah pernah ditulis versi bercheat; sebelum itu isinya bawaan 1.0.
+        const std::string nilai = adaCheat && !nilaiLama.empty() ? nilaiLama : "2";
+        resolusi = std::strtod(nilai.c_str(), nullptr);
+        const std::string baru = "resolution = " + nilai;
+        if (barisLama != 0) {
+            isi[barisLama - 1] = baru;
+        } else if (akhirVideo != 0) {
+            isi.insert(isi.begin() + static_cast<std::ptrdiff_t>(akhirVideo), baru);
+        } else {
+            isi.insert(isi.end(), {"", "[video]", baru});
+        }
+    } else if (barisLama != 0) {
+        isi.erase(isi.begin() + static_cast<std::ptrdiff_t>(barisLama) - 1);
+    }
+    std::ofstream file(lokasi, std::ios::trunc);
+    for (const std::string& baris : isi) {
+        file << baris << '\n';
+    }
+    if (!adaCheat) {
+        file << kBagianCheat;
+    }
+    return s;
 }
 
-// Game memanggil ini pertama kali sesudah config.toml dibuat atau dibaca runtime.
+// Dipanggil pertama kali sesudah config.toml dibuat atau dibaca runtime.
 const Setelan& Cheat() {
     static const Setelan setelan = [] {
-        Setelan s;
-        RuntimeConfigFile::Get();
-        if (!Baca(s)) {
-            // Pertama kali dengan versi ini: resolusi bawaan 2x dan bagian [cheat] ditulis ke config.toml.
-            RuntimeConfigFile::Mutable().resolutionMultiplier = 2.0f;
-            RuntimeConfigFile::WriteSetting("video", "resolution_multiplier", "2.0");
-            std::ofstream(RuntimeConfigFile::ResolveConfigPath(), std::ios::app) << kBagianCheat;
-        }
-        // Renderer Switch memakai graphics.efb_scale (1 atau 2, 0 = ikut layar).
         auto& config = RuntimeConfigFile::Mutable();
+        double resolusi = 2.0;
+        const Setelan s = Muat(resolusi);
+        // Renderer Switch memakai graphics.efb_scale (1 atau 2, 0 = ikut layar).
         if (!config.efbScale) {
-            config.efbScale = static_cast<int32_t>(std::lround(config.resolutionMultiplier.value_or(2.0f)));
+            config.efbScale = static_cast<int32_t>(std::lround(std::clamp(resolusi, 0.0, 9.0)));
         }
         return s;
     }();
@@ -180,6 +218,78 @@ void IsiSedetik(const Setelan& s) {
     }
 }
 
+// ---- Unlock: bendera ditulis ke data save yang sedang dimuat di memori ----
+// Game menyalin data ini ke slot hanya saat menyimpan, jadi tanpa save bendera hilang saat game ditutup
+// atau slot dimuat ulang.
+
+constexpr uint32_t kSave = 0x80526100u;          // g_Savedata_Usr
+constexpr uint32_t kUkuranSave = 427328u;        // isi kata kedua bila data sudah dibuat atau dimuat
+
+bool Pasang(uint32_t n) {
+    const uint32_t alamat = kSave + 28u + (n >> 5) * 4u, bit = 1u << (n & 31u), kata = Memory::Read32(alamat);
+    if ((kata & bit) != 0) {
+        return false;
+    }
+    Memory::Write32(alamat, kata | bit);
+    return true;
+}
+
+void PasangJurus(int32_t id) {
+    if (id > 0 && id < 500) {
+        Pasang(2116u + static_cast<uint32_t>(id));
+    }
+}
+
+// Savedata_SetWazaEnableFlag_PlyID: jurus bawaan pemain ikut terbuka, sama seperti saat direkrut di Scout.
+void BukaJurusPemain(int32_t id) {
+    const uint32_t set = kSave + 0x60000u + 16556u + static_cast<uint32_t>(id) * 34u;
+    for (uint32_t i = 0; i < 17; ++i) {
+        PasangJurus(static_cast<int16_t>(Memory::Read16(set + i * 2u)));
+    }
+    PasangJurus(static_cast<int16_t>(Memory::Read16(kSave + 0x10000u - 21088u + static_cast<uint32_t>(id) * 60u)));
+    const uint32_t tabel = Memory::Read32(kGlobal - 17632u);
+    const int32_t jumlah = std::min(static_cast<int32_t>(Memory::Read32(kGlobal - 17596u)), 500);
+    for (int32_t w = 1; tabel != 0 && w < jumlah; ++w) {
+        const uint32_t e = tabel + static_cast<uint32_t>(w) * 140u;
+        for (uint32_t i = 0; Memory::Read16(e + 132u) != 0 && i < 10; ++i) {
+            const int32_t pemilik = static_cast<int16_t>(Memory::Read16(e + 26u + i * 2u));
+            if (pemilik == 0) break;
+            if (pemilik == id) {
+                PasangJurus(w);
+                break;
+            }
+        }
+    }
+}
+
+// ChkPlyIDEnableScout: hanya karakter yang memang bisa direkrut (365 dari 411 baris tabel).
+bool KarakterSah(uint32_t tabel, uint32_t id) {
+    const uint32_t e = tabel + id * 328u;
+    const uint32_t dasar = Memory::Read32(e);
+    return dasar < 412 && (Memory::Read32(tabel + dasar * 328u + 280u) & 6u) == 0 && Memory::Read16(e + 272u) != 0 &&
+           static_cast<int32_t>(Memory::Read32(e + 276u)) >= 0;
+}
+
+void Buka(const Setelan& s) {
+    if (Memory::Read32(kSave + 4u) != kUkuranSave) {
+        return;
+    }
+    const uint32_t tabel = Memory::Read32(kGlobal - 23212u);
+    for (uint32_t id = 1; s.karakter && tabel != 0 && id < 412; ++id) {
+        const uint32_t milik = 103u + 2u * 416u + id;
+        if ((Memory::Read32(kSave + 28u + (milik >> 5) * 4u) >> (milik & 31u) & 1u) != 0 || !KarakterSah(tabel, id)) {
+            continue;
+        }
+        Pasang(103u + id);          // muncul di Scout
+        Pasang(103u + 416u + id);   // sudah dilihat
+        Pasang(milik);
+        BukaJurusPemain(static_cast<int32_t>(id));
+    }
+    for (int32_t id = 1; s.jurus && id <= 476; ++id) {
+        PasangJurus(id);
+    }
+}
+
 void TiapGambar(CpuContext*) {
     using Jam = std::chrono::steady_clock;
     static Jam::time_point terakhir = Jam::now();
@@ -188,6 +298,9 @@ void TiapGambar(CpuContext*) {
     const auto kini = Jam::now();
     const auto selang = std::min<Jam::duration>(kini - terakhir, std::chrono::milliseconds(250));
     terakhir = kini;
+    if (s.karakter || s.jurus) {
+        Buka(s);
+    }
     if (s.petir <= 0 && s.api <= 0 && s.tp <= 0) {
         return;
     }
@@ -210,39 +323,4 @@ const bool g_pasangCheat = [] {
     return true;
 }();
 
-// ---- Unlock: jawaban fungsi pemeriksa diganti, isi save tetap ----
-
-uint32_t Bendera(uint32_t n) {
-    return Memory::Read32(0x80526100u + 28u + (n >> 5) * 4u) >> (n & 31u) & 1u;
-}
-
-// ChkPlyIDEnableScout: hanya karakter yang memang bisa direkrut (365 dari 411 baris tabel).
-bool KarakterSah(int32_t id) {
-    const uint32_t tabel = Memory::Read32(kGlobal - 23212u);
-    if (id <= 0 || id >= 412 || tabel == 0) {
-        return false;
-    }
-    const uint32_t e = tabel + static_cast<uint32_t>(id) * 328u;
-    const uint32_t dasar = tabel + Memory::Read32(e) * 328u;
-    return (Memory::Read32(dasar + 280u) & 6u) == 0 && Memory::Read16(e + 272u) != 0 &&
-           static_cast<int32_t>(Memory::Read32(e + 276u)) >= 0;
-}
-
 }  // namespace
-
-// jenis: 0 = muncul di Scout, 1 = sudah dilihat, 2 = dimiliki, 3 dan 4 = tanda "baru".
-extern "C" uint32_t Inazuma_ChkPlayerFlag_80042DBC(int32_t id, int32_t jenis) {
-    if (jenis >= 0 && jenis <= 2 && Cheat().karakter && KarakterSah(id)) {
-        return 1;
-    }
-    return Bendera(static_cast<uint32_t>(id + jenis * 416 + 103));
-}
-PPC_NATIVE_OVERRIDE(80042DBC, Inazuma_ChkPlayerFlag_80042DBC, uint32_t, (int32_t id, int32_t jenis), (id, jenis));
-
-extern "C" uint32_t Inazuma_ChkWazaEnableFlag_80042A00(int32_t id) {
-    if (id >= 1 && id <= 476 && Cheat().jurus) {
-        return 1;
-    }
-    return Bendera(static_cast<uint32_t>(id + 2116));
-}
-PPC_NATIVE_OVERRIDE(80042A00, Inazuma_ChkWazaEnableFlag_80042A00, uint32_t, (int32_t id), (id));
