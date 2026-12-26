@@ -15,6 +15,7 @@ du -sh "$G/generated"
 ram=$(awk '/MemTotal/{print int($2/2000000)}' /proc/meminfo); inti=$(nproc)
 JOBS=${JOBS:-$(( ram < inti ? (ram > 0 ? ram : 1) : inti ))}; echo "kompilasi paralel: $JOBS"
 export WIINX_SHARD_FLAGS=${WIINX_SHARD_FLAGS:--O2 -g0 -fno-caller-saves -freorder-blocks-algorithm=simple}
+source "$NX/vulkan.env"
 "$T/wiinx-build" "$G" --skip-translate --aurora "$NX/aurora-wiicompiled" --jobs "$JOBS" 2>&1 | tee "$OUT/build.log"
 S=$OUT/switch/Inazuma-Switch; mkdir -p "$S/system/bootstrap" "$OUT/elf"
 cp "$G/build/Inazuma-Switch.nro" "$S/"

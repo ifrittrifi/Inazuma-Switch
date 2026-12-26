@@ -5,12 +5,12 @@
 // each function that talks to the console (system calls, SD card, GPU driver,
 // window, audio renderer, controllers) and starts it the way the homebrew
 // loader does. Everything above that line is the real thing: the translated
-// game, the guest scheduler, the GX command processor, deko3d building its
-// command lists, libnx's threads and locks, newlib.
+// game, the guest scheduler, the GX command processor, the Vulkan renderer,
+// libnx's threads and locks, newlib. (Only the driver itself, NVK, is not: Vulkan
+// calls go to the PC's software driver.)
 //
-// What it does not do: there is no GPU behind the command lists, so nothing is
-// drawn, and the timing is the PC's. It finds crashes, hangs, missing
-// functions, broken saves and leaks, not wrong pictures or frame rates.
+// Triangles are drawn only while asked for (`lukis 1`, `potret FILE`): a software
+// GPU under qemu takes seconds a frame. The timing is the PC's.
 //
 //   [PCRUN_SLOW=4] [PCRUN_FILES=1] pcrun ELF SDROOT PADFILE
 //
@@ -21,6 +21,7 @@
 #include <switch.h>
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -845,7 +846,12 @@ static void H_fsDirClose(FsDir* d) { std::vector<FsDirectoryEntry>().swap(DirOf(
 
 // --------------------------------------------------------------- GPU driver, window
 
-static std::atomic<uint64_t> g_gpuEntries, g_gpuWords, g_kicks, g_shown;
+static std::atomic<uint64_t> g_gpuEntries, g_gpuWords, g_kicks;
+// frame yang ditampilkan, dihitung renderer sendiri (renderer/dkvk_switch.cpp)
+static volatile uint32_t* g_tampil;
+static volatile int* g_lukis;
+static volatile char* g_potret;
+static uint64_t Tampil() { return g_tampil ? *g_tampil : 0; }
 static std::atomic<uint32_t> g_nextMap{1};
 static std::atomic<uint64_t> g_nextIova{0x500000000ull};
 static nvioctl_gpu_characteristics g_gpu;
@@ -1084,6 +1090,26 @@ static Result H_nvGpuChannelKickoff(NvGpuChannel* c) {
     return 0;
 }
 
+// ---- Vulkan: driver perangkat lunak di server (lavapipe) lewat libvulkan
+static void* H_dkvkAmbilFungsi(void* instance, const char* name) {
+    static void* (*const get)(void*, const char*) = [] {
+        void* lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (lib == nullptr) Die(dlerror());
+        return reinterpret_cast<void* (*)(void*, const char*)>(dlsym(lib, "vkGetInstanceProcAddr"));
+    }();
+    return get(instance, name);
+}
+static const char* H_dkvkEkstensiPermukaan() { return "VK_EXT_headless_surface"; }
+static uint64_t H_dkvkBuatPermukaan(void* instance, void*, void*) {
+    struct { uint32_t type; const void* next; uint32_t flags; } info{1000256000, nullptr, 0};
+    uint64_t surface = 0;
+    const auto create = reinterpret_cast<int (*)(void*, const void*, const void*, uint64_t*)>(
+        H_dkvkAmbilFungsi(instance, "vkCreateHeadlessSurfaceEXT"));
+    const int rc = create ? create(instance, &info, nullptr, &surface) : -1;
+    Say("permukaan tanpa layar: %d", rc);
+    return surface;
+}
+
 static NWindow g_window;
 static pthread_mutex_t g_windowLock = PTHREAD_MUTEX_INITIALIZER;
 constexpr uint64_t kRetraceNs = 16666667;
@@ -1133,7 +1159,6 @@ static Result H_nwindowQueueBuffer(NWindow*, s32 slot, const NvMultiFence*) {
     g_queued = slot;
     g_lastShown = next;
     pthread_mutex_unlock(&g_windowLock);
-    g_shown.fetch_add(1);
     return 0;
 }
 
@@ -1337,7 +1362,7 @@ static void TugasMenu() {
         const uint32_t n = t ? GuestWordOk(t + 12) : 0, max = t ? GuestWordOk(t + 16) : 0;
         const uint32_t f = t && n < max && max < 64 ? GuestWordOk(GuestWordOk(t) + n * 12) : 0;
         if (i == 0) g_tugas = f;
-        if (f != lalu[i]) Say("TUGAS%d %08x (gambar %lu)", i, lalu[i] = f, (unsigned long)g_shown.load());
+        if (f != lalu[i]) Say("TUGAS%d %08x (gambar %lu)", i, lalu[i] = f, (unsigned long)Tampil());
     }
 }
 // Tugas save game (8SAVETASK di r13-27956): fungsi yang sedang jalan, hasil callback, jumlah selesai, ukuran, tertulis.
@@ -1370,7 +1395,7 @@ static void* SceneThread(void*) {
     for (;;) {
         const uint32_t a = GuestWord(0x8050C42C), b = GuestWord(0x8050C428);
         if (a != h || b != l) {
-            Say("ADEGAN %d/%d (gambar %lu)", int(a), int(b), (unsigned long)g_shown.load());
+            Say("ADEGAN %d/%d (gambar %lu)", int(a), int(b), (unsigned long)Tampil());
             h = a, l = b;
             pthread_mutex_lock(&g_belokLock);
             for (const Belok& x : g_belok)
@@ -1535,6 +1560,20 @@ static void* PadThread(void*) {
                 auto it = g_byName.find("b3_trace_next");
                 if (it != g_byName.end()) *reinterpret_cast<volatile uint32_t*>(it->second) = 1;
                 Say("rekaman GX%s", it != g_byName.end() ? "" : " GAGAL");
+            } else if (sscanf(line, "lukis %ld", &a) == 1) {
+                *g_lukis = int(a);
+                Say("lukis %ld", a);
+            } else if (sscanf(line, "potret %99s %ld", word, &a) >= 1) {
+                // `potret FILE [FRAME]`: segitiga digambar selama FRAME (bawaan 3) lalu layar disimpan sebagai PPM
+                const int before = *g_lukis;
+                const uint64_t from = Tampil(), stop = HostNs() + 600ull * 1000000000ull;
+                *g_lukis = 1;
+                while (Tampil() < from + uint64_t(a > 0 ? a : 3) && HostNs() < stop) usleep(20000);
+                for (size_t i = strlen(word) + 1; i-- > 0;) g_potret[i] = word[i];
+                while (g_potret[0] != 0 && HostNs() < stop) usleep(20000);
+                *g_lukis = before;
+                Say("potret %s: %s (gambar %lu, %.1f detik)", word, access(word, F_OK) == 0 ? "ada" : "GAGAL", (unsigned long)Tampil(),
+                    double(HostNs() - stop + 600ull * 1000000000ull) / 1e9);
             } else if (sscanf(line, "screen %99s", word) == 1) {
                 SaveScreen(word);
             } else if (sscanf(line, "profile %99s", word) == 1) {
@@ -1566,7 +1605,7 @@ static void* StatusThread(void*) {
     double busy = 0;
     for (;;) {
         sleep(10);
-        const uint64_t s = g_shown, r = g_readBytes, w = g_gpuWords;
+        const uint64_t s = Tampil(), r = g_readBytes, w = g_gpuWords;
         const double ms = GameThreadMs();
         Say("gambar %lu (+%lu, %.1f/dtk) | thread game %.1f ms/gambar | GPU +%.1f MB perintah, %lu draw (%lu indeks) | baca +%.1f MB, %lu berkas | suara %.0f dtk (%.0f%% bunyi) | "
             "RSS %lu MB",
@@ -1645,6 +1684,7 @@ static const Hook kHooks[] = {
     OK(nvAddressSpaceModify), FN(nvAddressSpaceUnmap), FN(nvGpuChannelCreate), OK(nvGpuChannelClose),
     OK(nvGpuChannelZcullBind), FN(nvGpuChannelAppendEntry), FN(nvGpuChannelKickoff),
     NO(nvGpuChannelGetErrorInfo), NO(nvGpuChannelGetErrorNotification),
+    FN(dkvkAmbilFungsi), FN(dkvkEkstensiPermukaan), FN(dkvkBuatPermukaan),
     FN(nwindowGetDefault), FN(nwindowIsValid), FN(nwindowGetDimensions), OK(nwindowSetDimensions), OK(nwindowSetCrop),
     OK(nwindowSetTransform), OK(nwindowSetSwapInterval), FN(nwindowConfigureBuffer), FN(nwindowDequeueBuffer),
     FN(nwindowQueueBuffer), FN(nwindowReleaseBuffers),
@@ -1697,7 +1737,8 @@ static void Load(const char* path) {
         for (size_t n = 0; n < sh[i].sh_size / sizeof *sym; ++n) {
             if (sym[n].st_shndx == SHN_UNDEF) continue;
             if (ELF64_ST_TYPE(sym[n].st_info) == STT_OBJECT &&
-                (!strncmp(names + sym[n].st_name, "basara3_gcov_", 13) || !strncmp(names + sym[n].st_name, "b3_trace_", 9))) {
+                (!strncmp(names + sym[n].st_name, "basara3_gcov_", 13) || !strncmp(names + sym[n].st_name, "b3_trace_", 9) ||
+                 !strncmp(names + sym[n].st_name, "dkvk", 4))) {
                 g_byName[names + sym[n].st_name] = g_base + sym[n].st_value;  // (`profile`, `trace`)
             }
             if (ELF64_ST_TYPE(sym[n].st_info) != STT_FUNC) continue;
@@ -1707,8 +1748,14 @@ static void Load(const char* path) {
         }
     }
     if (g_symbols.empty()) Die("ELF tanpa tabel simbol");
+    const auto object = [](const char* name) { const auto it = g_byName.find(name); return it == g_byName.end() ? 0 : it->second; };
+    g_tampil = reinterpret_cast<volatile uint32_t*>(object("dkvkTampil"));
+    g_lukis = reinterpret_cast<volatile int*>(object("dkvkLukis"));
+    g_potret = reinterpret_cast<volatile char*>(object("dkvkPotret"));
+    if (!g_tampil || !g_lukis || !g_potret) Die("ELF ini bukan build renderer Vulkan");
     std::sort(g_symbols.begin(), g_symbols.end(), [](const Symbol& a, const Symbol& b) { return a.at < b.at; });
 
+    *g_lukis = getenv("PCRUN_LUKIS") != nullptr;
     // The console functions
     int hooked = 0;
     for (const Hook& h : kHooks) {

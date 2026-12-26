@@ -1,4 +1,4 @@
-# Jalankan build Switch di server (qemu, tanpa gambar) dengan data dari cabang `uji-data` (tools/susun_uji.py).
+# Jalankan build Switch di server (qemu; gambar lewat driver Vulkan perangkat lunak, perintah `potret`) dengan data dari cabang `uji-data` (tools/susun_uji.py).
 name: simulasi
 on:
   workflow_dispatch:
@@ -22,8 +22,9 @@ jobs:
         with: { ref: uji-data, path: uji, persist-credentials: false }
       - name: Paket
         run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates python3 g++-aarch64-linux-gnu qemu-user
+          dpkg --add-architecture arm64; apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates python3 python3-pil g++-aarch64-linux-gnu qemu-user libvulkan1:arm64 mesa-vulkan-drivers:arm64
+          ls /usr/share/vulkan/icd.d /usr/lib/aarch64-linux-gnu/libvulkan_lvp.so
       - name: Data dan build
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
@@ -37,6 +38,7 @@ jobs:
           DETIK: ${{ inputs.detik }}
           PCRUN_SLOW: ${{ inputs.lambat }}
         run: |
+          mkdir -p /tmp/potret; export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           tr ';' '\n' <<< "$TOMBOL" | sed 's/^ *//' > /opt/sd/tombol.txt
           bash sim/jalankan.sh /opt/sd /opt/sd/tombol.txt "$DETIK" > sim.log 2>&1
           L=/opt/sd/switch/Inazuma-Switch/logs
@@ -51,6 +53,7 @@ jobs:
           fi
           echo "=== sim.log ($(wc -l < sim.log) baris)"; grep -vE "buka sdmc:.*(stream|logs)" sim.log > ringkas.log || true; head -c 200000 ringkas.log
           echo; echo "=== akhir sim.log"; tail -c 40000 sim.log
+          python3 tools/gambar_log.py 854 $(ls -tr /tmp/potret/*.ppm 2>/dev/null) || true
           find $L -type f -printf '=== %p %s\n'
           for f in $(find $L -type f -size -3M \( -name '*.log' -o -name '*.txt' \)); do echo "=== isi $f"; head -c 60000 "$f"; echo; echo "--- akhir"; tail -c 30000 "$f"; done
       - uses: actions/upload-artifact@v4

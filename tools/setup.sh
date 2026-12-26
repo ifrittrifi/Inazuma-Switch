@@ -19,5 +19,7 @@ done
 # ccache lewat WIINX_LAUNCHER (wiinx-build aslinya hanya mengenal distcc)
 sed -i 's/^launcher=$/launcher=${WIINX_LAUNCHER:-}/' "$NX/libdol-nx/tools/wiinx-build"
 grep -q 'WIINX_LAUNCHER' "$NX/libdol-nx/tools/wiinx-build"
-[ "${2:-}" = terjemah ] && exit 0   # penerjemahan tidak memakai UAM
-[ -f "$NX/haloce-nx/build/switch/uam/libuam.a" ] || bash "$repo/tools/build-uam.sh" "$NX"
+# Renderer: lapisan Vulkan di renderer/, driver NVK dari MesaBO2-Switch, glslang untuk shader yang ditulis saat bermain
+cp "$repo"/renderer/* "$NX/libdol-nx/src/platform/gpu/"
+[ "${2:-}" = terjemah ] && exit 0
+bash "$repo/tools/siapkan_vulkan.sh" "$NX"
