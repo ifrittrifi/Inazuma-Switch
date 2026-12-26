@@ -124,6 +124,18 @@ bool ResolveDeferredReads(uint32_t, size_t) { return true; }
 extern "C" uintptr_t ina_sched_bias[MemoryInline::kPageCount];
 uintptr_t ina_sched_bias[MemoryInline::kPageCount];
 
+// DMA locked cache (register 922/923), dipakai NW4R menyusun matriks. Dipanggil PPC_WriteSpr (tools/patch_wc.py):
+// kode game menulis register ini langsung di banyak tempat, jadi tidak bisa lewat hook fungsi.
+extern "C" void ina_lc_dma(uint32_t atas, uint32_t bawah) {
+    if (!(bawah & 2)) return;
+    uint32_t n = (atas & 31) << 2 | (bawah >> 2 & 3);
+    n = (n ? n : 128) * 32;
+    uint8_t *ram = ptr(0x80000000u | (atas & 0x1FFFFFE0u), n), *lc = ptr(bawah & ~31u, n);
+    if (!ram || !lc) { bad_access("DMA", ram ? bawah : atas); return; }
+    if (bawah & 16) std::memcpy(lc, ram, n);
+    else std::memcpy(ram, lc, n);
+}
+
 // dipakai ppc_helpers.cpp (dcbz)
 #include "memory.h"
 uint8_t *Memory::GetPointer(uint32_t a, size_t len) {

@@ -81,6 +81,12 @@ for name, size in (("FlatHost", "Size"), ("ReadableHost", "8"), ("WritableHost",
 # x86-64 (simulasi) harus berperilaku sama dengan Switch: periksa saat jalan, bukan dilipat.
 sub(inc / "flat_memory.h", r"#define MKW_GUEST_FLAT_FIXED_PAGE_SIZE 1\n", "")
 
+# DMA locked cache: register 922 (DMAU) disimpan, menulis 923 (DMAL) menjalankan salinannya (runtime/memory.cpp)
+hlp = Path(sys.argv[1]) / "runtime/src/ppc_helpers.cpp"
+sub(hlp, r'(?=extern "C" void PPC_WriteSpr\()', 'extern "C" void ina_lc_dma(uint32_t, uint32_t);\n')
+sub(hlp, r"(void PPC_WriteSpr\((?:.*\n)*?)(        default:\n)",
+    lambda m: m.group(1) + "        case 922: break;\n        case 923: ina_lc_dma(g_sprShadow[922], value); break;\n" + m.group(2))
+
 # Analisis kontrak register antarfungsi: pada fungsi yang saling memanggil hasilnya bisa berganti-ganti tanpa henti
 # (terjadi pada kode Inazuma). Sesudah 64 putaran, hasil lama dan baru digabung ke arah yang lebih hati-hati
 # (dibaca/mungkin ditulis = gabungan, pasti ditulis = irisan), sehingga pasti berhenti dan tetap benar.

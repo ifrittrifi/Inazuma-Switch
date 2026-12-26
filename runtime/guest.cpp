@@ -11,14 +11,12 @@
 #include <deque>
 #include <string>
 #include <string_view>
-#include <time.h>
 #include <vector>
 
 struct RegEntry { uint32_t address; void (*fn)(CpuContext *); };
 extern const RegEntry g_regTable[];       // dibuat saat build (reg_table.cpp), urut alamat
 extern const uint32_t g_regCount;
 extern "C" void guest_mmio_status(void);
-extern "C" uint64_t PPC_ReadTimeBase();
 
 extern "C" const uint8_t kMkwGuestRegion = 1;
 uint32_t FilterScnRendererPathMaskOption(uint32_t v) noexcept { return v; }

@@ -10,22 +10,6 @@ ASLI(80290BE0)
 SKIP(80290BE0, "OSCreateThread", (thread_forget(c->gpr[3]), __real_func_80290BE0(c)))
 extern "C" void __wrap_func_80289AE0(CpuContext *c) { thread_save_context(c); }
 extern "C" void __wrap_func_80289B60(CpuContext *c) { thread_load_context(c); }
-// jam konsol: di Wii time base berisi waktu setempat sejak 1-1-2000 (tanggal save, jadwal latihan)
-static uint64_t waktu_wii() {
-    static const uint64_t awal = [] {
-        const time_t kini = time(nullptr);
-        struct tm t {};
-        if (kini <= 0 || !localtime_r(&kini, &t)) return uint64_t(0);
-        int y = t.tm_year + 1900, m = t.tm_mon + 1;
-        if (m <= 2) --y, m += 12;
-        const int64_t hari = 365LL * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + t.tm_mday - 1 - 730425;
-        const int64_t detik = hari * 86400 + t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec;
-        return (detik > 0 ? uint64_t(detik) * 60750000u : 0) - PPC_ReadTimeBase();
-    }();
-    return awal + PPC_ReadTimeBase();
-}
-extern "C" void __wrap_func_802919C0(CpuContext *c) { const uint64_t t = waktu_wii(); c->gpr[3] = t >> 32; c->gpr[4] = uint32_t(t); }   // OSGetTime
-extern "C" void __wrap_func_802919E0(CpuContext *c) { c->gpr[3] = uint32_t(waktu_wii()); }                                          // OSGetTick
 // disc
 ASLI(80295C30)
 SKIP(80295C30, "DVDOpen", (host_log("[dvd] open \"%s\"", guest_str(c->gpr[3]).c_str()), __real_func_80295C30(c)))
@@ -39,17 +23,6 @@ TRACE(802AA270, "GXInit")
 ASLI(802ADF40)
 SKIP(802ADF40, "GXCopyDisp", (__real_func_802ADF40(c), gx_flush()))
 SKIP(802ACD40, "GXDrawDone", gx_draw_done())
-// DMA locked cache (dipakai NW4R menyusun matriks): r3 = tujuan, r4 = asal, r5 = blok 32 byte (0 = 128)
-static void lc_dma(CpuContext *c, const char *arah) {
-    const uint32_t n = (c->gpr[5] ? c->gpr[5] & 127 : 128) * 32;
-    uint8_t *ke = const_cast<uint8_t *>(guest_ptr(c->gpr[3], n));
-    const uint8_t *dari = guest_ptr(c->gpr[4], n);
-    if (ke && dari) std::memcpy(ke, dari, n);
-    else host_log("[lc] %s 0x%08X <- 0x%08X (%u) di luar memori", arah, c->gpr[3], c->gpr[4], n);
-}
-extern "C" void __wrap_func_802894C0(CpuContext *c) { lc_dma(c, "simpan"); }
-extern "C" void __wrap_func_80289490(CpuContext *c) { lc_dma(c, "muat"); }
-extern "C" void __wrap_func_802895A0(CpuContext *) {}   // LCQueueWait: DMA selalu sudah selesai
 // suara: chip DSP tidak ada, pencampurannya di ax.inc
 SKIP(80288F00, "__OSInitAudioSystem", (void)0)
 SKIP(802A4EB0, "__AI_SRC_INIT", (void)0)
