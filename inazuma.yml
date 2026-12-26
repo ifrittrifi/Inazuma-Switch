@@ -23,6 +23,9 @@ translation:
 
 runtime:
   native_abi_directories: []
+  # Folder kosong. Bawaannya runtime/src: daftar fungsi pengganti Mario Kart Wii, yang alamatnya di game ini
+  # milik fungsi lain, sehingga panggilannya diterjemahkan salah.
+  native_registration_root: projects/inazuma/native/src
 
 output:
   root: build/inazuma

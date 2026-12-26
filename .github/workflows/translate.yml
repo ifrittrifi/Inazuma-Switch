@@ -38,7 +38,7 @@ jobs:
           RECOMP_GENERIC_DOL: ${{ runner.temp }}/out/romfs/main.dol
         run: |
           set -euo pipefail
-          mkdir -p wc/projects/inazuma "$RUNNER_TEMP/out/romfs"
+          mkdir -p wc/projects/inazuma/native/src "$RUNNER_TEMP/out/romfs"
           python3 mine/tools/gabung_mod.py mine/game "$RECOMP_GENERIC_DOL" wc/projects/inazuma/inazuma-map.txt
           cp mine/inazuma.yml wc/projects/inazuma/
           cd wc

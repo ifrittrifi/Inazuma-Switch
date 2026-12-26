@@ -109,38 +109,3 @@ static void pesan_game(const char *jenis, uint32_t fmt, uint32_t lr) {
 }
 SKIP(8028A0D0, "OSReport", pesan_game("OSReport", c->gpr[3], c->lr))
 SKIP(8028A150, "OSVReport", pesan_game("OSVReport", c->gpr[3], c->lr))
-// LACAK
-#include <map>
-static std::string rantai(uint32_t sp) {
-    std::string s; char b[16];
-    for (int i = 0; i < 9; i++) {
-        const uint8_t *p = guest_ptr(sp, 4); if (!p) break;
-        const uint32_t up = be32_at(p); const uint8_t *q = up > sp ? guest_ptr(up + 4, 4) : nullptr; if (!q) break;
-        snprintf(b, sizeof b, " %08X", be32_at(q)); s += b; sp = up;
-    }
-    return s;
-}
-struct Riwayat { uint32_t n; std::string ambil, bebas; };
-static std::map<uint32_t, Riwayat> g_riwayat;
-ASLI(802CF2B0)
-extern "C" void __wrap_func_802CF2B0(CpuContext *c) {
-    auto it = g_riwayat.find(c->gpr[4]);
-    if (it != g_riwayat.end()) { if (!it->second.bebas.empty()) host_log("[bebas] DUA KALI %08X dulu%s kini%s", c->gpr[4], it->second.bebas.c_str(), rantai(c->gpr[1]).c_str()); it->second.bebas = rantai(c->gpr[1]); }
-    else if (c->gpr[4]) host_log("[bebas] ASING %08X%s", c->gpr[4], rantai(c->gpr[1]).c_str());
-    __real_func_802CF2B0(c);
-}
-ASLI(802CF200)
-extern "C" void __wrap_func_802CF200(CpuContext *c) {
-    const uint32_t n = c->gpr[4], sp = c->gpr[1];
-    __real_func_802CF200(c);
-    if (c->gpr[3]) g_riwayat[c->gpr[3]] = {n, rantai(sp), ""};
-}
-ASLI(801B0220)
-extern "C" void __wrap_func_801B0220(CpuContext *c) {
-    const uint32_t o = c->gpr[3];
-    auto it = g_riwayat.upper_bound(o);
-    if (it != g_riwayat.begin()) { --it; host_log("[ssa] rel %08X spp=%08X di blok %08X+%X (%X)", o, MemoryInline::Read32Slow(o + 28), it->first, o - it->first, it->second.n);
-        host_log("[ssa]   ambil%s", it->second.ambil.c_str()); if (!it->second.bebas.empty()) host_log("[ssa]   SUDAH BEBAS%s", it->second.bebas.c_str()); }
-    host_log("[ssa]   dipanggil%s", rantai(c->gpr[1]).c_str());
-    __real_func_801B0220(c);
-}

@@ -75,6 +75,9 @@ for name, size in (("FlatHost", "Size"), ("ReadableHost", "8"), ("WritableHost",
     sub(psq, rf"(PpcTryGetPsq{name}Inline\(uint32_t addr\)\n\{{(?:.*\n)*?\s*if \(GuestFlat::RequiresCheckedAccess\(\)\) \[\[unlikely\]\]\n\s*)return nullptr;",
         lambda m: m.group(1) + f"return MemoryInline::InaHost(addr, {size});")
 
+# Katalog fungsi bawaan Mario Kart Wii (alamatnya tidak berlaku untuk game ini)
+(inc / "native_cpu_calls.inc").write_text("")
+
 # x86-64 (simulasi) harus berperilaku sama dengan Switch: periksa saat jalan, bukan dilipat.
 sub(inc / "flat_memory.h", r"#define MKW_GUEST_FLAT_FIXED_PAGE_SIZE 1\n", "")
 
@@ -82,7 +85,7 @@ sub(inc / "flat_memory.h", r"#define MKW_GUEST_FLAT_FIXED_PAGE_SIZE 1\n", "")
 # (terjadi pada kode Inazuma). Sesudah 64 putaran, hasil lama dan baru digabung ke arah yang lebih hati-hati
 # (dibaca/mungkin ditulis = gabungan, pasti ditulis = irisan), sehingga pasti berhenti dan tetap benar.
 ana = Path(sys.argv[1]) / "translator/src/Translator.Core/Analysis/GuestAbiInterproceduralAnalyzer.cs"
-sub(ana, r"        while \(true\)\n        \{\n            var worklistCount = 0;", "        var putaran = 0;\n        while (true)\n        {\n            ++putaran;\n            var worklistCount = 0;")
+sub(ana, r"        while \(true\)\n        \{\n            var worklistCount = 0;", "        var putaran = 0;\n        while (true)\n        {\n            if (++putaran == 65) Console.WriteLine(\"[translator] kontrak register tidak menetap: digabung\");\n            var worklistCount = 0;")
 sub(ana, r"(var next = GuestAbiContractAnalyzer\.Analyze\(Body\(ordinal\), visible\);\n)",
     lambda m: m.group(1) + "                if (putaran > 64) next = Gabung(current[ordinal], next);\n")
 sub(ana, r"(?=    private static bool Equivalent\()", '''    private static GuestAbiContract Gabung(GuestAbiContract a, GuestAbiContract b) => b with
