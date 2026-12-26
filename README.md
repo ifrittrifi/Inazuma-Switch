@@ -7,6 +7,12 @@ Status: kode game dan mod berhasil diterjemahkan (16.128 fungsi). NRO berhasil d
 
 Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R, ZL, ZR, +, -, D-pad, dua stik).
 
+Setelan di `sdmc:/switch/Inazuma-Switch/config.toml` (dibaca saat game dibuka):
+
+- `[video] resolution_multiplier`: `2.0` = 1280x960 (bawaan), `1.0` = 640x480, `0.0` = ikut layar (1280x720 handheld, 1920x1080 dock).
+- `[cheat] regen_lightning_gauge`, `regen_fire_gauge`, `regen_tp`: angka = persen dari maksimum per detik, `false` = mati. Hanya untuk tim yang dimainkan manusia.
+- `[cheat] unlock_all_character`, `unlock_all_hissatsu`: `true` / `false`. Isi save tidak diubah.
+
 ## Workflow (semua manual)
 
 | Nama | Guna |
