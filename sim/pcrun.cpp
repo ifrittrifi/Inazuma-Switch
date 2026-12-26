@@ -1573,6 +1573,8 @@ static void* PadThread(void*) {
                 for (size_t i = to.size() + 1; i-- > 0;) g_potret[i] = to[i];
                 while (g_potret[0] != 0 && HostNs() < stop) usleep(20000);
                 *g_lukis = before;
+                // (tombol berikutnya baru ditekan setelah game kembali cepat)
+                for (const uint64_t now = Tampil(); Tampil() < now + 10 && HostNs() < stop;) usleep(20000);
                 Say("potret %s: %s (gambar %lu, %.1f detik)", word, access((g_sd + "/" + word).c_str(), F_OK) == 0 ? "ada" : "GAGAL", (unsigned long)Tampil(),
                     double(HostNs() - stop + 600ull * 1000000000ull) / 1e9);
             } else if (sscanf(line, "screen %99s", word) == 1) {
