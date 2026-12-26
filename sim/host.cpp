@@ -116,6 +116,28 @@ void sim_adegan(uint32_t &h, uint32_t &l) {
         return;
     }
 }
+// Heap NW4R (MEMExpHeap) milik game, handle di shdsys: MEM1 dan MEM2. Laporkan sekali saat pertama kali rusak.
+void sim_heap(const char *kapan) {
+    static bool rusak;
+    if (rusak) return;
+    for (uint32_t h : {word(0x809023A8), word(0x809023AC)}) {
+        if (!h || word(h) != 0x45585048u) continue;   // "EXPH"
+        const uint32_t awal = word(h + 0x18), akhir = word(h + 0x1C);
+        for (uint32_t d : {0x3Cu, 0x44u}) {
+            uint32_t lalu = 0, n = 0;
+            for (uint32_t b = word(h + d); b; lalu = b, b = word(b + 12), n++) {
+                const uint32_t tanda = b >= awal && b < akhir ? word(b) >> 16 : 0, ukuran = tanda ? word(b + 4) : 0;
+                if (tanda == (d == 0x3C ? 0x4652u : 0x5544u) && b + 16 + uint64_t(ukuran) <= akhir && word(b + 8) == lalu && n < 200000) continue;
+                rusak = true;
+                host_log("[heap] RUSAK (%s) heap=%08X daftar=%s blok=%08X tanda=%04X ukuran=%X sebelum=%08X seharusnya=%08X ke-%u", kapan, h, d == 0x3C ? "bebas" : "pakai", b, tanda, ukuran, word(b + 8), lalu, n);
+                for (uint32_t a = (b & ~15u) - 64; a < b + 64; a += 16) host_log("[heap] %08X: %08X %08X %08X %08X", a, word(a), word(a + 4), word(a + 8), word(a + 12));
+                if (lalu) for (uint32_t a = lalu; a < lalu + 48; a += 16) host_log("[heap] sebelumnya %08X: %08X %08X %08X %08X", a, word(a), word(a + 4), word(a + 8), word(a + 12));
+                stack_dump("heap");
+                return;
+            }
+        }
+    }
+}
 static uint32_t tugas_menu() {      // fungsi yang sedang dijalankan tugas teratas menu
     const uint32_t kerja = word(0x8050DA28), t = kerja ? word(kerja) : 0, n = t ? word(t + 12) : 0, max = t ? word(t + 16) : 0;
     return t && n < max && max < 64 ? word(word(t) + n * 12) : 0;
