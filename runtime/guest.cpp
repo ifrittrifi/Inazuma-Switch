@@ -141,6 +141,9 @@ static void trace(const char *name, CpuContext *c) {
 #define TRACE(addr, name) extern "C" void __real_func_##addr(CpuContext *); \
     extern "C" void __wrap_func_##addr(CpuContext *c) { trace(name, c); __real_func_##addr(c); }
 #define SKIP(addr, name, body) extern "C" void __wrap_func_##addr(CpuContext *c) { trace(name, c); body; }
+#ifndef __SWITCH__
+void sim_tumpukan(const char *);
+#endif
 #include "ios.inc"
 #include "dvd.inc"
 #include "threads.inc"

@@ -109,3 +109,16 @@ static void pesan_game(const char *jenis, uint32_t fmt, uint32_t lr) {
 }
 SKIP(8028A0D0, "OSReport", pesan_game("OSReport", c->gpr[3], c->lr))
 SKIP(8028A150, "OSVReport", pesan_game("OSVReport", c->gpr[3], c->lr))
+// LACAK
+ASLI(802CF2B0)
+extern "C" void __wrap_func_802CF2B0(CpuContext *c) {
+    const uint32_t p = c->gpr[4];
+    if (p && MemoryInline::Read16Slow(p - 16) != 0x5544) {
+        host_log("[bebas] penunjuk salah %08X lr=%08X: %08X %08X %08X %08X | %08X %08X", p, c->lr, MemoryInline::Read32Slow(p - 16), MemoryInline::Read32Slow(p - 12), MemoryInline::Read32Slow(p - 8), MemoryInline::Read32Slow(p - 4), MemoryInline::Read32Slow(p), MemoryInline::Read32Slow(p + 4));
+        thread_chain("bebas", 0, c->gpr[1]);
+#ifndef __SWITCH__
+        sim_tumpukan("bebas");
+#endif
+    }
+    __real_func_802CF2B0(c);
+}
