@@ -1,0 +1,204 @@
+// Cheat dari config.toml. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
+// MI_calTensionGauge, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout.
+//   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
+// Disertakan dari guest.cpp.
+namespace {
+uint32_t rd32(uint32_t a) { return MemoryInline::Read32Slow(a); }
+uint16_t rd16(uint32_t a) { return MemoryInline::Read16Slow(a); }
+uint8_t rd8(uint32_t a) { return MemoryInline::Read8Slow(a); }
+void wr32(uint32_t a, uint32_t v) { MemoryInline::Write32Slow(a, v); }
+void wr16(uint32_t a, uint16_t v) { MemoryInline::Write16Slow(a, v); }
+float rdf(uint32_t a) { return MemoryInline::ReadFloat32Slow(a); }
+void wrf(uint32_t a, float v) { MemoryInline::WriteFloat32Slow(a, v); }
+
+// ---- Regen selama pertandingan ----
+
+constexpr uint32_t kGlobal = 0x805230B8u;       // 0x805130B8 + 0x10000
+constexpr uint32_t kJeda = 0x807ACE14u;         // 0 = berjalan; fungsi gauge asli memakai syarat yang sama
+constexpr uint32_t kTukarUi = 0x807ACE00u;      // MM_getUiTm
+constexpr uint32_t kSisiManusia = 0x807A241Cu;  // per sisi, 0 = COM
+constexpr uint32_t kTensiDipakai = 0x807AA218u; // per sisi, 1 = sedang dipakai
+constexpr uint32_t kPoin = 0x807ACC2Cu;         // [tim][16] x 12: InazmaPoint, TP, TP maks (s16)
+constexpr uint32_t kTensi = 0x807ACDACu;        // [ui] x 8: s32, f32
+constexpr uint32_t kPemain = 0x8051F7A8u;       // 22 PWORK x 256
+constexpr uint32_t kKunci = 0x00200000u;        // game sendiri tidak mengubah TP/InazmaPoint pemain ini
+
+float g_sisaPetir[2][16], g_sisaTp[2][16];
+
+// Bagian pecahan disimpan, jadi 5% dari 99 tetap tepat dalam jangka panjang.
+void Tambah(uint32_t alamat, int maksimum, double persen, float& sisa) {
+    const int kini = static_cast<int16_t>(rd16(alamat));
+    if (maksimum <= 0 || kini >= maksimum) {
+        sisa = 0;
+        return;
+    }
+    const double total = maksimum * persen / 100.0 + sisa;
+    const int utuh = static_cast<int>(total);
+    sisa = static_cast<float>(total - utuh);
+    wr16(alamat, static_cast<uint16_t>(std::min(kini + utuh, maksimum)));
+}
+
+uint32_t CariEntri(uint32_t tim, int32_t plyid) {
+    const uint32_t awal = rd32(kGlobal - 23208u + tim * 4u);
+    for (uint32_t i = 0; awal != 0 && i < 16; ++i) {
+        const uint32_t e = awal + i * 328u;
+        const int32_t id = static_cast<int32_t>(rd32(e));
+        if (id == 0) break;
+        if (id == plyid) return e;
+    }
+    return 0;
+}
+
+void IsiSedetik(const Config& s) {
+    const uint32_t param = rd32(kGlobal - 23244u);
+    if (param == 0) {
+        return;
+    }
+    bool timManusia[2] = {};
+    for (uint32_t i = 0; i < 22; ++i) {
+        const uint32_t pw = kPemain + i * 256u;
+        const uint32_t tim = rd8(pw + 46u), sisi = rd8(pw + 128u);
+        const int32_t plyid = static_cast<int16_t>(rd16(pw + 68u));
+        if (tim > 1 || sisi > 1 || plyid <= 0 || rd32(kSisiManusia + sisi * 4u) == 0) {
+            continue;
+        }
+        timManusia[tim] = true;
+        if (s.petir <= 0 || rd8(pw + 144u) != 4 || rd8(pw + 145u) != 4) {
+            continue;
+        }
+        const uint32_t e = CariEntri(tim, plyid);
+        if (e == 0 || (rd32(e + 280u) & kKunci) != 0) {
+            continue;
+        }
+        const uint32_t idx = rd32(e + 4u);
+        if (idx < 16) {
+            Tambah(kPoin + tim * 192u + idx * 12u, static_cast<int32_t>(rd32(param + 8244u)), s.petir,
+                   g_sisaPetir[tim][idx]);
+        }
+    }
+    for (uint32_t tim = 0; tim < 2 && s.tp > 0; ++tim) {
+        const uint32_t awal = rd32(kGlobal - 23208u + tim * 4u);
+        for (uint32_t i = 0; timManusia[tim] && awal != 0 && i < 16; ++i) {
+            const uint32_t e = awal + i * 328u;
+            if (rd32(e) == 0) break;
+            const uint32_t idx = rd32(e + 4u);
+            if (idx >= 16 || (rd32(e + 280u) & kKunci) != 0) continue;
+            const uint32_t baris = kPoin + tim * 192u + idx * 12u;
+            Tambah(baris + 2u, static_cast<int16_t>(rd16(baris + 4u)), s.tp, g_sisaTp[tim][idx]);
+        }
+    }
+    for (uint32_t sisi = 0; sisi < 2 && s.api > 0; ++sisi) {
+        if (rd32(kSisiManusia + sisi * 4u) == 0 || rd8(kTensiDipakai + sisi) != 0) {
+            continue;
+        }
+        const uint32_t tukar = rd32(kTukarUi);
+        const uint32_t gauge = kTensi + (tukar == 0 || tukar == 2 ? sisi : 1u - sisi) * 8u;
+        const float maksimum = static_cast<float>(static_cast<int32_t>(rd32(param + 8240u)));
+        const float isi = std::min(rdf(gauge + 4u) + maksimum * static_cast<float>(s.api / 100.0),
+                                   maksimum);
+        wrf(gauge + 4u, isi);
+        wr32(gauge, static_cast<uint32_t>(static_cast<int32_t>(isi)));
+    }
+}
+
+// ---- Unlock dan uang: ditulis ke data save yang sedang dimuat di memori ----
+// Game menyalin data ini ke slot hanya saat menyimpan, jadi tanpa save perubahan hilang saat game ditutup
+// atau slot dimuat ulang.
+
+constexpr uint32_t kSave = 0x80526100u;          // g_Savedata_Usr
+constexpr uint32_t kUkuranSave = 427328u;        // isi kata kedua bila data sudah dibuat atau dimuat
+
+bool Pasang(uint32_t n) {
+    const uint32_t alamat = kSave + 28u + (n >> 5) * 4u, bit = 1u << (n & 31u), kata = rd32(alamat);
+    if ((kata & bit) != 0) {
+        return false;
+    }
+    wr32(alamat, kata | bit);
+    return true;
+}
+
+void PasangJurus(int32_t id) {
+    if (id > 0 && id < 500) {
+        Pasang(2116u + static_cast<uint32_t>(id));
+    }
+}
+
+// Savedata_SetWazaEnableFlag_PlyID: jurus bawaan pemain ikut terbuka, sama seperti saat direkrut di Scout.
+void BukaJurusPemain(int32_t id) {
+    const uint32_t set = kSave + 0x60000u + 16556u + static_cast<uint32_t>(id) * 34u;
+    for (uint32_t i = 0; i < 17; ++i) {
+        PasangJurus(static_cast<int16_t>(rd16(set + i * 2u)));
+    }
+    PasangJurus(static_cast<int16_t>(rd16(kSave + 0x10000u - 21088u + static_cast<uint32_t>(id) * 60u)));
+    const uint32_t tabel = rd32(kGlobal - 17632u);
+    const int32_t jumlah = std::min(static_cast<int32_t>(rd32(kGlobal - 17596u)), 500);
+    for (int32_t w = 1; tabel != 0 && w < jumlah; ++w) {
+        const uint32_t e = tabel + static_cast<uint32_t>(w) * 140u;
+        for (uint32_t i = 0; rd16(e + 132u) != 0 && i < 10; ++i) {
+            const int32_t pemilik = static_cast<int16_t>(rd16(e + 26u + i * 2u));
+            if (pemilik == 0) break;
+            if (pemilik == id) {
+                PasangJurus(w);
+                break;
+            }
+        }
+    }
+}
+
+// ChkPlyIDEnableScout: hanya karakter yang memang bisa direkrut (365 dari 411 baris tabel).
+bool KarakterSah(uint32_t tabel, uint32_t id) {
+    const uint32_t e = tabel + id * 328u;
+    const uint32_t dasar = rd32(e);
+    return dasar < 412 && (rd32(tabel + dasar * 328u + 280u) & 6u) == 0 && rd16(e + 272u) != 0 &&
+           static_cast<int32_t>(rd32(e + 276u)) >= 0;
+}
+
+void IsiSave(const Config& s) {
+    if (rd32(kSave + 4u) != kUkuranSave) {
+        return;
+    }
+    if (s.uang >= 0) {
+        wr32(kSave + 476u, static_cast<uint32_t>(s.uang));  // Savedata_SetInazmaPoint
+    }
+    const uint32_t tabel = rd32(kGlobal - 23212u);
+    for (uint32_t id = 1; s.karakter && tabel != 0 && id < 412; ++id) {
+        const uint32_t milik = 103u + 2u * 416u + id;
+        if ((rd32(kSave + 28u + (milik >> 5) * 4u) >> (milik & 31u) & 1u) != 0 || !KarakterSah(tabel, id)) {
+            continue;
+        }
+        Pasang(103u + id);          // muncul di Scout
+        Pasang(103u + 416u + id);   // sudah dilihat
+        Pasang(milik);
+        BukaJurusPemain(static_cast<int32_t>(id));
+    }
+    for (int32_t id = 1; s.jurus && id <= 476; ++id) {
+        PasangJurus(id);
+    }
+}
+
+// tiap retrace, dari vi.inc
+void cheat_tick() {
+    static uint64_t terakhir = host_us(), terkumpul;
+    const Config& s = config();
+    const uint64_t kini = host_us(), selang = std::min<uint64_t>(kini - terakhir, 250000);
+    terakhir = kini;
+    if (s.karakter || s.jurus || s.uang >= 0) {
+        IsiSave(s);
+    }
+    if (s.petir <= 0 && s.api <= 0 && s.tp <= 0) {
+        return;
+    }
+    if (rd32(kAdegan) != 3) {
+        terkumpul = 0;
+        return;
+    }
+    if (rd32(kJeda) != 0) {
+        return;
+    }
+    terkumpul += selang;
+    if (terkumpul >= 1000000) {
+        terkumpul -= 1000000;
+        IsiSedetik(s);
+    }
+}
+}  // namespace

@@ -1,66 +1,157 @@
-# Dipakai full-build, no-cache-build dan translate; tidak dijalankan sendiri.
+# Job bersama untuk full-build.yml dan no-cache-build.yml (tidak dijalankan sendiri).
+#  incremental=false: semua dikompilasi dari nol, lalu objeknya disimpan ke cache.
+#  incremental=true : objek dipulihkan dari cache; hanya sumber yang berubah dikompilasi ulang.
+# Hasil: Inazuma-Switch.nro libina_recomp.a, report.txt
 name: _build
+
 on:
   workflow_call:
     inputs:
-      cache: { type: boolean, default: true }
-      mode: { type: string, default: penuh }
+      incremental:
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    container: devkitpro/devkita64:latest
-    env:
-      NX: /opt/nx
-      CCACHE_DIR: /opt/ccache
-      CCACHE_MAXSIZE: 4G
-      CCACHE_COMPILERCHECK: content
+  recomp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - name: Paket
-        run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git curl ca-certificates unzip cmake ninja-build build-essential python3 python3-yaml pkg-config libicu-dev ccache procps
-          p=/opt/devkitpro/portlibs/switch/lib
-          ls $p/libz.a $p/libexpat.a /opt/devkitpro/cmake/Switch.cmake || dkp-pacman -Sy --noconfirm --needed switch-dev switch-zlib switch-libexpat
+      - name: Ambil repo sendiri
+        uses: actions/checkout@v4
+        with:
+          path: mine
+          persist-credentials: false
+
+      - name: Ambil WiiCompiled (dipin)
+        uses: actions/checkout@v4
+        with:
+          repository: patchzyy/Wiicompiled
+          ref: 77b333e271fe48c5ae5d3037e72730fd24bb9250
+          path: wc
+          persist-credentials: false
+
+      - name: Tambal akses memori WiiCompiled
+        run: python3 mine/tools/patch_wc.py wc
+
       - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: 8.0.x }
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Rekompilasi main.dol
+        shell: bash
+        env:
+          RECOMP_GENERIC_DOL: ${{ runner.temp }}/out/romfs/main.dol
+        run: |
+          set -euo pipefail
+          mkdir -p wc/projects/inazuma "$RUNNER_TEMP/out/romfs"
+          python3 mine/tools/gabung_mod.py mine/game "$RECOMP_GENERIC_DOL" wc/projects/inazuma/inazuma-map.txt
+          cp mine/inazuma.yml wc/projects/inazuma/
+          cd wc
+          dotnet build translator/src/Translator.Cli/Translator.Cli.csproj -c Release > "$RUNNER_TEMP/dotnet.log" || { cat "$RUNNER_TEMP/dotnet.log"; exit 1; }
+          dotnet translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll \
+            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
+            || { tail -n 80 "$GITHUB_WORKSPACE/translate.log"; exit 1; }
+          tail -n 15 "$GITHUB_WORKSPACE/translate.log"; ls build/inazuma/functions | wc -l
+
+      - name: Versi image devkitA64
+        id: image
+        run: |
+          docker pull devkitpro/devkita64:latest
+          echo "id=$(docker image inspect --format '{{.Id}}' devkitpro/devkita64:latest)" >> "$GITHUB_OUTPUT"
+
       - name: Pulihkan cache objek
-        if: ${{ inputs.cache && inputs.mode == 'penuh' }}
+        if: ${{ inputs.incremental }}
         uses: actions/cache/restore@v4
         with:
-          path: /opt/ccache
-          key: ccache-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-
-      - name: Toolkit
-        shell: bash
+          path: ${{ runner.temp }}/objcache
+          key: ina-obj-${{ steps.image.outputs.id }}-${{ github.run_id }}
+          restore-keys: |
+            ina-obj-${{ steps.image.outputs.id }}-
+
+      - name: Ambil MesaBO2-Switch (dipin)
+        uses: actions/checkout@v4
+        with:
+          repository: ifrittrifi/MesaBO2-Switch
+          ref: ec3db004e54066cacac044e3f051ec8e1e208472
+          path: mb
+          persist-credentials: false
+
+      - name: SDK Mesa Horizon (dicek SHA-256)
+        run: |
+          set -euo pipefail
+          out="$(sh mb/tools/fetch-sdk.sh "$RUNNER_TEMP/sdk")"
+          echo "$out" | tail -n1 >> "$GITHUB_ENV"
+
+      - name: Kompilasi runtime dan MesaBO2 (cepat, lebih dulu)
+        run: |
+          mkdir -p "$RUNNER_TEMP/objcache" "$RUNNER_TEMP/out"
+          docker run --rm -e MINE=/src/mine -e WC=/src/wc -e MB=/src/mb -e MESA_SDK=/mesa-sdk -e OUT=/out -e GITHUB_SHA \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "$MESA_SDK:/mesa-sdk:ro" -v "$RUNNER_TEMP/out:/out" \
+            devkitpro/devkita64:latest bash /src/mine/tools/switch_build.sh runtime
+
+      - name: Kompilasi (devkitA64)
+        id: compile
         env:
-          WIINX_LAUNCHER: ccache
-        run: git config --global --add safe.directory '*'; PATH=/opt/devkitpro/tools/bin:$PATH bash tools/setup.sh "$NX" "${{ inputs.mode }}"
-      - name: Terjemahkan dan bangun
-        id: bangun
-        shell: bash
-        env:
-          WIINX_LAUNCHER: ccache
-        run: PATH=/opt/devkitpro/tools/bin:$PATH timeout 310m bash tools/build.sh "$NX" "$PWD/hasil" "${{ inputs.mode }}"
-      - name: Ringkasan ccache
-        if: always()
-        run: ccache -s || true
+          INCREMENTAL: ${{ inputs.incremental && '1' || '0' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/objcache" "$RUNNER_TEMP/out"
+          docker run --rm -e INCREMENTAL -e BUDGET=19200 \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/objcache:/objcache" -v "$RUNNER_TEMP/out:/out" \
+            devkitpro/devkita64:latest bash /src/mine/tools/compile_recomp.sh \
+            /src/wc/build/inazuma/functions /src/wc/runtime/include /out /objcache
+
       - name: Simpan cache objek
-        if: ${{ always() && inputs.mode == 'penuh' && steps.bangun.outcome != 'skipped' }}
+        if: always() && steps.compile.outcome != 'skipped'   # jangan simpan cache kosong
         uses: actions/cache/save@v4
         with:
-          path: /opt/ccache
-          key: ccache-${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: actions/upload-artifact@v4
+          path: ${{ runner.temp }}/objcache
+          key: ina-obj-${{ steps.image.outputs.id }}-${{ github.run_id }}
+
+      - name: Link Inazuma-Switch.nro
+        shell: bash
+        run: |
+          docker run --rm -e MINE=/src/mine -e WC=/src/wc -e MB=/src/mb -e MESA_SDK=/mesa-sdk -e OUT=/out \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "$MESA_SDK:/mesa-sdk:ro" -v "$RUNNER_TEMP/out:/out" \
+            devkitpro/devkita64:latest bash -c 'dkp-pacman -S --needed --noconfirm switch-zlib switch-libexpat >/dev/null && bash /src/mine/tools/switch_build.sh link' \
+            2>&1 | tee link.log
+
+      - name: Daftar simbol (untuk membaca profil di log)
+        shell: bash
+        run: |
+          zcat "$RUNNER_TEMP/out/Inazuma-Switch.map.gz" | awk '$2 ~ /^[tTwW]$/'
+
+      - name: Ringkasan
         if: always()
-        with: { name: log, path: "hasil/*.log", if-no-files-found: warn, retention-days: 7 }
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.mode == 'penuh' }}
-        with: { name: Inazuma-Switch, path: hasil/switch, if-no-files-found: error, retention-days: 7 }
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.mode == 'penuh' }}
-        with: { name: elf, path: hasil/elf, if-no-files-found: error, retention-days: 7 }
+        run: cat "$RUNNER_TEMP/out/report.txt" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Unggah laporan
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: laporan
+          path: |
+            translate.log
+            link.log
+            ${{ runner.temp }}/out/report.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Unggah NRO
+        uses: actions/upload-artifact@v4
+        with:
+          name: Inazuma-Switch
+          path: |
+            ${{ runner.temp }}/out/Inazuma-Switch.nro
+            ${{ runner.temp }}/out/Inazuma-Switch.map.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Unggah library
+        uses: actions/upload-artifact@v4
+        with:
+          name: recomp-lib
+          path: ${{ runner.temp }}/out/libina_recomp.a
+          retention-days: 3
