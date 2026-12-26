@@ -22,8 +22,10 @@ jobs:
         with: { ref: uji-data, path: uji, persist-credentials: false }
       - name: Paket
         run: |
+          . /etc/os-release; echo "deb http://deb.debian.org/debian $VERSION_CODENAME-backports main" > /etc/apt/sources.list.d/bp.list
           dpkg --add-architecture arm64; apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates python3 python3-pil g++-aarch64-linux-gnu qemu-user libvulkan1:arm64 mesa-vulkan-drivers:arm64
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates python3 python3-pil g++-aarch64-linux-gnu qemu-user
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends -t $VERSION_CODENAME-backports libvulkan1:arm64 mesa-vulkan-drivers:arm64
           ls /usr/share/vulkan/icd.d /usr/lib/aarch64-linux-gnu/libvulkan_lvp.so
       - name: Data dan build
         env: { GH_TOKEN: "${{ github.token }}" }
