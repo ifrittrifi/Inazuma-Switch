@@ -21,7 +21,8 @@ Setelan di `sdmc:/switch/Inazuma-Switch/config.toml` (dibaca saat game dibuka):
 | `translate` | terjemahkan kode saja, untuk memeriksa |
 | `full-build` | bangun NRO dari nol |
 | `no-cache-build` | bangun NRO, hanya yang berubah |
-| `simulasi` | jalankan hasil build di server (tanpa gambar); perlu cabang `uji-data` (isi `ambil_uji.sh` dan `ambil_uji_2.sh`) |
+| `simulasi` | jalankan hasil build di server; perintah `potret /tmp/potret/NAMA.ppm` menyimpan layar ke log; perlu cabang `uji-data` (isi `ambil_uji.sh` dan `ambil_uji_2.sh`) |
+| `uji-render` | uji renderer Vulkan saja, tanpa game |
 
 ## Kartu SD
 
@@ -31,6 +32,13 @@ sdmc:/switch/Inazuma-Switch/
 ├── system/          (dari artifact build)
 └── game/            (sys/ dan files/ hasil ekstrak WBFS)
 ```
+
+## Renderer
+
+Vulkan lewat NVK statis dari [MesaBO2-Switch](https://github.com/ifrittrifi/MesaBO2-Switch) (tanpa deko3d dan UAM).
+`renderer/dkvk*` menjalankan perintah renderer GX libdol-nx di Vulkan 1.1+; shader TEV ditulis saat bermain dan dikompilasi glslang.
+Hasilnya disimpan di `sdmc:/switch/Inazuma-Switch/cache/` (`shaders_vk.pack`, `pipelines_vk.bin`), jadi sendatan pertama kali tidak terulang.
+Pipeline yang membuat program mati saat dikompilasi dilewati pada start berikutnya (`pipelines_buruk.bin`; hapus untuk mencoba lagi).
 
 ## Fakta game
 
@@ -42,6 +50,6 @@ sdmc:/switch/Inazuma-Switch/
 ## Asal
 
 - Toolkit: [nx-mod/libdol-nx](https://github.com/nx-mod/libdol-nx), libwii-nx.
-- `patches/uam.patch`: [nx-mod/haloce-nx](https://github.com/nx-mod/haloce-nx).
-- `patches/libdol-nx`, `patches/libwii-nx`, `sim/pcrun.cpp`, `tools/build-uam.sh` dan pola `port/native/`: [aryajf/basara-3-nx](https://github.com/aryajf/basara-3-nx) (GPL-3.0-or-later).
+- `patches/libdol-nx`, `patches/libwii-nx` dan `sim/pcrun.cpp`, pola `port/native/`: [aryajf/basara-3-nx](https://github.com/aryajf/basara-3-nx) (GPL-3.0-or-later).
+- `renderer/glsl_spirv_switch.cpp` memakai [glslang](https://github.com/KhronosGroup/glslang).
 - Metode simulasi dan workflow: ifrittrifi/Rune-Frontier.
