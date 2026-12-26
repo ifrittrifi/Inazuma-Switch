@@ -120,5 +120,13 @@ extern "C" void __wrap_func_802CF2B0(CpuContext *c) {
         sim_tumpukan("bebas");
 #endif
     }
+    if (p >= 0x90763A00u && p < 0x90763E00u) { host_log("[bebas] %08X ukuran %X", p, MemoryInline::Read32Slow(p - 12)); thread_chain("bebas", g_me ? g_me->context : 0, c->gpr[1]); }
     __real_func_802CF2B0(c);
+}
+ASLI(802CF200)
+extern "C" void __wrap_func_802CF200(CpuContext *c) {
+    const uint32_t n = c->gpr[4], sp = c->gpr[1];
+    __real_func_802CF200(c);
+    const uint32_t p = c->gpr[3];
+    if (p <= 0x90763A60u && p + n > 0x90763A60u) { host_log("[ambil] %08X ukuran %X", p, n); thread_chain("ambil", g_me ? g_me->context : 0, sp); }
 }
