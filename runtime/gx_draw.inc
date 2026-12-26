@@ -382,6 +382,9 @@ void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
         const GxPipe &p = g_build.pipa[g_build.perintah.back().pipa];
         host_log("[gambar] prim=%u n=%u vfmt=%03X tahap=%u kanal=%u tex=%u campur=%X dalam=%X alfa=%X", prim, count, pl.vfmt,
                  p.spek[GX_SPEK_VERT], p.spek[4], p.spek[5], p.campur, p.dalam, p.spek[GX_SPEK_VERT + 98 - 32]);
+        char hex[200]; int n = 0;   // LACAK
+        for (uint32_t i = 0; i < 40 && i < count * vsize; i++) n += snprintf(hex + n, sizeof hex - n, "%02X%s", data[i], i % 4 == 3 ? " " : "");
+        host_log("[mentah] op=%02X n=%u vsize=%u dl=%d vcd=%05X/%05X bp0=%06X mtx=%08X %s", op, count, vsize, dl_depth, vcd_lo, vcd_hi, bpreg[0], xf[0x1018], hex);
     }
 }
 

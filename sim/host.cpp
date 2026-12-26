@@ -283,7 +283,7 @@ int main(int argc, char **argv) {
         if (ambil) {
             size_t n = 0;
             for (const GxPerintah &p : fr.perintah) n += p.jenis == GX_GAMBAR;
-            if (getenv("SIM_RINCI")) rinci(fr, nama);
+            if (getenv("SIM_RINCI")) { rinci(fr, nama); g_dump_draws = 200; }
             host_log("[potret] %s %s: %zu gambar, %zu vertex byte, %zu register byte, %zu pipeline", nama.c_str(), ok ? "ok" : "GAGAL", n, fr.vertex.size(), fr.reg.size(), fr.pipa.size());
             pthread_mutex_lock(&g_potretLock); g_potret.clear(); pthread_mutex_unlock(&g_potretLock);
         }
