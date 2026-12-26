@@ -283,7 +283,22 @@ int main(int argc, char **argv) {
         if (ambil) {
             size_t n = 0;
             for (const GxPerintah &p : fr.perintah) n += p.jenis == GX_GAMBAR;
-            if (getenv("SIM_RINCI")) { rinci(fr, nama); g_dump_draws = 200; }
+            if (getenv("SIM_RINCI")) {
+                rinci(fr, nama);
+                if (nama.find("tanding") != std::string::npos) {   // tiap pipeline digambar sendiri-sendiri
+                    for (size_t k = 0; k < fr.pipa.size() && k < 40; k++) {
+                        GxFrame satu = fr;
+                        satu.perintah.clear();
+                        for (const GxPerintah &p : fr.perintah) if (p.jenis != GX_GAMBAR || p.pipa == k) satu.perintah.push_back(p);
+                        char f[64]; snprintf(f, sizeof f, "pipa/p%02zu.ppm", k);
+                        layar_gambar(&satu, true, ina_path(f).c_str());
+                        const GxPipe &q = fr.pipa[k];
+                        std::string s; char b[24];
+                        for (uint32_t i = 0; i < GX_SPEK; i++) if (q.spek[i]) { snprintf(b, sizeof b, " %u:%X", i < GX_SPEK_VERT ? i : i - GX_SPEK_VERT + 32, q.spek[i]); s += b; }
+                        host_log("[pipa] %zu%s", k, s.c_str());
+                    }
+                }
+            }
             host_log("[potret] %s %s: %zu gambar, %zu vertex byte, %zu register byte, %zu pipeline", nama.c_str(), ok ? "ok" : "GAGAL", n, fr.vertex.size(), fr.reg.size(), fr.pipa.size());
             pthread_mutex_lock(&g_potretLock); g_potret.clear(); pthread_mutex_unlock(&g_potretLock);
         }

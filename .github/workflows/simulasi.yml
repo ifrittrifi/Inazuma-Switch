@@ -93,7 +93,7 @@ jobs:
           CONFIG: ${{ inputs.config }}
         run: |
           export SIM_RINCI=1 SIM_DIR=$RUNNER_TEMP/sd VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
-          mkdir -p "$SIM_DIR/game"; python3 mine/tools/susun_uji.py uji "$SIM_DIR/game"
+          mkdir -p "$SIM_DIR/game" "$SIM_DIR/pipa"; python3 mine/tools/susun_uji.py uji "$SIM_DIR/game"
           [ -z "$CONFIG" ] || tr ';' '\n' <<< "$CONFIG" > "$SIM_DIR/config.toml"
           jalan() {
             tr ';' '\n' <<< "$1" > "$SIM_DIR/skrip.txt"
@@ -103,4 +103,14 @@ jobs:
           if [ -n "$TOMBOL2" ]; then echo "=== JALAN 2" >> sim.log; jalan "$TOMBOL2" >> sim.log 2>&1; fi
           head -c 400000 sim.log; echo; echo "=== akhir"; tail -c 30000 sim.log
           cat "$SIM_DIR/config.toml"; find "$SIM_DIR/save" -type f -printf '%s %P\n'
-          python3 mine/tools/gambar_log.py 854 $(ls -tr "$SIM_DIR"/*.ppm 2>/dev/null) || true
+          python3 - "$SIM_DIR" <<'P'
+          import glob, sys
+          from PIL import Image
+          f = sorted(glob.glob(sys.argv[1] + "/pipa/*.ppm"))
+          if f:
+              im = Image.new("RGB", (427 * 4, 240 * ((len(f) + 3) // 4)))
+              for i, p in enumerate(f): im.paste(Image.open(p).resize((427, 240)), (i % 4 * 427, i // 4 * 240))
+              im.save(sys.argv[1] + "/pipa.ppm")
+          P
+          python3 mine/tools/gambar_log.py 1708 "$SIM_DIR/pipa.ppm" || true
+          python3 mine/tools/gambar_log.py 854 $(ls -tr "$SIM_DIR"/[0-9t]*.ppm 2>/dev/null) || true

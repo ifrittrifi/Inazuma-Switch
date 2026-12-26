@@ -318,6 +318,11 @@ void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
     const uint32_t prim = (op >> 3) & 7;
     const uint32_t buang = (bpreg[0] >> 14) & 3, bentuk = prim >= 7 ? 2 : prim >= 5 ? 1 : 0;
     if (!count || (bentuk == 0 && (buang == 3 || count < 3))) return;
+    if (op == 0x98 && count == 8) {    // __GXSendFlushPrim: delapan vertex nol untuk membilas pipa GPU, tidak menggambar apa pun
+        uint32_t i = 0;
+        while (i < count * vsize && !data[i]) i++;
+        if (i == count * vsize) return;
+    }
     const Plan &pl = plan_vertex(op & 7);
     static uint32_t bentuk_lalu, vfmt_lalu, stride_lalu;
     const bool sama = g_sambung && !ubah_xf && !ubah_bp && bentuk == bentuk_lalu && pl.vfmt == vfmt_lalu && pl.stride == stride_lalu;
@@ -377,14 +382,11 @@ void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
         dua.pipa = nomor_pipa(p);
         g_build.perintah.push_back(dua);
     }
-    if (g_dump_draws > 0 && ix.size() - awal == 18 && dasar == 0) {
+    if (g_dump_draws > 0) {
         g_dump_draws--;
         const GxPipe &p = g_build.pipa[g_build.perintah.back().pipa];
         host_log("[gambar] prim=%u n=%u vfmt=%03X tahap=%u kanal=%u tex=%u campur=%X dalam=%X alfa=%X", prim, count, pl.vfmt,
                  p.spek[GX_SPEK_VERT], p.spek[4], p.spek[5], p.campur, p.dalam, p.spek[GX_SPEK_VERT + 98 - 32]);
-        char hex[200]; int n = 0;   // LACAK
-        for (uint32_t i = 0; i < 40 && i < count * vsize; i++) n += snprintf(hex + n, sizeof hex - n, "%02X%s", data[i], i % 4 == 3 ? " " : "");
-        int nb = 0; char reg[300]; for (uint32_t r : {0x00u, 0x28u, 0x40u, 0x41u, 0x42u, 0x43u, 0x20u, 0x21u, 0xF3u, 0xC0u, 0xC1u, 0xFEu}) nb += snprintf(reg + nb, sizeof reg - nb, "%02X=%06X ", r, bpreg[r]); host_log("[reg] %s", reg); host_log("[mentah] op=%02X n=%u vsize=%u dl=%d vcd=%05X/%05X bp0=%06X mtx=%08X %s", op, count, vsize, dl_depth, vcd_lo, vcd_hi, bpreg[0], xf[0x1018], hex);
     }
 }
 
