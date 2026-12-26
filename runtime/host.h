@@ -27,7 +27,6 @@ int host_audio_level(void);   /* sampel yang masih mengantre untuk diputar */
 typedef struct { uint32_t buttons; float lx, ly, rx, ry; } HostPad;
 void host_pad_get(HostPad *out);
 
-extern int g_dump_draws;      /* >0: catat rincian sekian perintah gambar berikutnya */
 
 void gx_write(const uint8_t *data, uint32_t len);         /* byte FIFO, urutan big-endian */
 /* pengurai berjalan di inti CPU sendiri: gx_flush menyerahkan sisa byte, gx_draw_done menunggu GPU tiruan */

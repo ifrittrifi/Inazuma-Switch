@@ -2,9 +2,6 @@
 // loop idle di SelectThread hanya membaca RunQueueBits berulang-ulang (terdeteksi di memory.cpp).
 // Disertakan dari guest.cpp.
 #include <unistd.h>
-#ifndef __SWITCH__
-void sim_heap(const char *kapan);   // sim/host.cpp: periksa daftar blok heap game
-#endif
 
 extern "C" void guest_idle_tick(void) {
     static bool busy;
@@ -45,12 +42,8 @@ extern "C" void guest_idle_tick(void) {
     pad_classic();
     cheat_tick();
 #ifndef __SWITCH__   // hanya simulasi: di Switch rincian berkala ini membengkakkan log dan menambah tulisan ke SD
-    // tiap 5 detik (maksimal 2 menit): di mana tiap thread menunggu, dan apa yang digambar
-    if (g_retrace % 300 == 0 && g_retrace <= 7200) {
-        thread_report(c->gpr[1]);
-        g_dump_draws = 4;
-    }
-    sim_heap("retrace");
+    // tiap 5 detik (maksimal 2 menit): di mana tiap thread menunggu
+    if (g_retrace % 300 == 0 && g_retrace <= 7200) thread_report(c->gpr[1]);
 #endif
     ios_reply(c, MemoryInline::Read32Slow(kPreRetrace), count, 0);   // callback pre-retrace
     ios_reply(c, MemoryInline::Read32Slow(kPostRetrace), count, 0);   // callback post-retrace

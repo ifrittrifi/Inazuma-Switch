@@ -24,7 +24,6 @@ extern "C" uint32_t svcSetThreadPriority(uint32_t handle, uint32_t priority);
 #endif
 
 uint64_t g_perf[PERF_N];
-int g_dump_draws;
 extern "C" uint64_t host_us(void) {
     return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -76,7 +75,7 @@ void bp(uint32_t v) {
     if (reg == 0xFE) { bp_mask = data; return; }
     data = (bpreg[reg] & ~bp_mask) | (data & bp_mask);
     bp_mask = 0xFFFFFF;
-    if ((reg & 0xF8) == 0xE0) { bpreg[reg] = data; tev_register(reg & 7, data); ubah_bp = true; return; }   // warna dan konstanta berbagi alamat
+    if ((reg & 0xF8) == 0xE0) { bpreg[reg] = data; tev_register(reg & 7, data); return; }   // warna dan konstanta berbagi alamat
     if (reg == 0x52) { bpreg[reg] = data; st.frames += data >> 14 & 1; salin_efb(data); return; }
     if (reg == 0x65) { bpreg[reg] = data; load_tlut(data); ubah_bp = true; return; }
     if (bpreg[reg] == data) return;
