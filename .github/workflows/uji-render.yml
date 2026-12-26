@@ -28,6 +28,7 @@ jobs:
         env: { PCRUN_LUKIS: "1", VK_ICD_FILENAMES: "" }
         run: |
           export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          export VK_LOADER_DEBUG=all; ls -la /usr/share/vulkan/icd.d; cat $VK_ICD_FILENAMES
           mkdir -p /opt/sd/switch/Inazuma-Switch/logs; cp /opt/uji/Inazuma-Switch.elf /opt/sd/; echo "wait 500000" > /opt/sd/tombol.txt
           bash sim/jalankan.sh /opt/sd /opt/sd/tombol.txt 900 > sim.log 2>&1 || true
           tail -c 30000 sim.log; cat /opt/sd/switch/Inazuma-Switch/logs/uji.log; find /opt/sd/switch -type f -printf '%p %s\n'
