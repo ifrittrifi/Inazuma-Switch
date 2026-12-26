@@ -19,7 +19,7 @@ extern "C" int guest_load_fst(const char *fstPath, const char *gameDir) {
     for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) d.insert(d.end(), buf, buf + n);
     std::fclose(f);
     const uint32_t count = d.size() >= 12 ? be32(&d[8]) : 0;
-    if (!count || count > d.size() / 12 || d.size() > 0x40000) { host_log("fst.bin tidak valid"); return 2; }
+    if (!count || count > d.size() / 12 || d.size() > 0x200000) { host_log("fst.bin tidak valid"); return 2; }
     const uint32_t names = count * 12;
     g_gameDir = gameDir;
     nand_set_root(gameDir);
