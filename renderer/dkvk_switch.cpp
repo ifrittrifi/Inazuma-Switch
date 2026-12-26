@@ -53,7 +53,7 @@
   X(vkCmdSetDepthCompareOp, "EXT")
 
 // Untuk simulasi dan uji (sim/pcrun.cpp menulisnya lewat tabel simbol):
-// dkvkLukis 0 = segitiga tidak digambar (perintah lain tetap jalan); dkvkPotret = berkas PPM untuk frame berikutnya.
+// dkvkLukis 0 = tidak ada yang digambar atau disalin antargambar (isi tekstur tetap dikirim); dkvkPotret = berkas PPM untuk frame berikutnya.
 extern "C" {
 __attribute__((used)) volatile int dkvkLukis = 1;
 __attribute__((used)) volatile char dkvkPotret[256] = {};
@@ -1475,7 +1475,7 @@ static bool ClearArea(DkCmdBuf c, const DkVkCmdBuf::Target& t, VkClearRect* r) {
 }
 void dkCmdBufClearColorFloat(DkCmdBuf c, uint32_t, uint32_t mask, float r, float green, float b, float a) {
   VkClearRect area;
-  if (!(mask & 15) || !c->color.view || !Enter(c) || !ClearArea(c, c->color, &area)) return;
+  if (!dkvkLukis || !(mask & 15) || !c->color.view || !Enter(c) || !ClearArea(c, c->color, &area)) return;
   const float value[4] = {r, green, b, a};
   if ((mask & 15) == 15) {
     VkClearAttachment at{VK_IMAGE_ASPECT_COLOR_BIT, 0, {}};
@@ -1519,7 +1519,7 @@ void dkCmdBufClearColorFloat(DkCmdBuf c, uint32_t, uint32_t mask, float r, float
 }
 void dkCmdBufClearDepthStencil(DkCmdBuf c, bool depth, float value, uint8_t stencilMask, uint8_t stencil) {
   VkClearRect area;
-  if (!c->depth.view || !Enter(c) || !ClearArea(c, c->depth, &area)) return;
+  if (!dkvkLukis || !c->depth.view || !Enter(c) || !ClearArea(c, c->depth, &area)) return;
   VkClearAttachment at{};
   if (depth) at.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
   if (stencilMask && HasStencil(c->depth.image->format)) at.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -1643,7 +1643,7 @@ void dkCmdBufCopyImage(DkCmdBuf c, DkImageView const* from, DkImageRect const* a
 void dkCmdBufBlitImage(DkCmdBuf c, DkImageView const* from, DkImageRect const* a, DkImageView const* to, DkImageRect const* b,
                        uint32_t flags, uint32_t) {
   DkVkImage *s = from->pImage->object, *d = to->pImage->object;
-  if (!s || !d || !s->image || !d->image) return;
+  if (!dkvkLukis || !s || !d || !s->image || !d->image) return;
   Use(c, s);
   Use(c, d);
   const VkImageSubresourceLayers sl{s->aspect, from->mipLevelOffset, from->layerOffset + a->z, 1};

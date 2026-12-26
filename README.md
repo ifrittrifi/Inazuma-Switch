@@ -21,7 +21,7 @@ Setelan di `sdmc:/switch/Inazuma-Switch/config.toml` (dibaca saat game dibuka):
 | `translate` | terjemahkan kode saja, untuk memeriksa |
 | `full-build` | bangun NRO dari nol |
 | `no-cache-build` | bangun NRO, hanya yang berubah |
-| `simulasi` | jalankan hasil build di server; perintah `potret /tmp/potret/NAMA.ppm` menyimpan layar ke log; perlu cabang `uji-data` (isi `ambil_uji.sh` dan `ambil_uji_2.sh`) |
+| `simulasi` | jalankan hasil build di server; perintah `potret NAMA.ppm` menyimpan layar ke log; perlu cabang `uji-data` (isi `ambil_uji.sh` dan `ambil_uji_2.sh`) |
 | `uji-render` | uji renderer Vulkan saja, tanpa game |
 
 ## Kartu SD

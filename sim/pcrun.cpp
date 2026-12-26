@@ -1564,15 +1564,16 @@ static void* PadThread(void*) {
                 *g_lukis = int(a);
                 Say("lukis %ld", a);
             } else if (sscanf(line, "potret %99s %ld", word, &a) >= 1) {
-                // `potret FILE [FRAME]`: segitiga digambar selama FRAME (bawaan 3) lalu layar disimpan sebagai PPM
+                // `potret NAMA.ppm [FRAME]` (di akar kartu SD): layar digambar selama FRAME (bawaan 3) lalu layar disimpan sebagai PPM
                 const int before = *g_lukis;
                 const uint64_t from = Tampil(), stop = HostNs() + 600ull * 1000000000ull;
                 *g_lukis = 1;
                 while (Tampil() < from + uint64_t(a > 0 ? a : 3) && HostNs() < stop) usleep(20000);
-                for (size_t i = strlen(word) + 1; i-- > 0;) g_potret[i] = word[i];
+                const std::string to = std::string("sdmc:/") + word;
+                for (size_t i = to.size() + 1; i-- > 0;) g_potret[i] = to[i];
                 while (g_potret[0] != 0 && HostNs() < stop) usleep(20000);
                 *g_lukis = before;
-                Say("potret %s: %s (gambar %lu, %.1f detik)", word, access(word, F_OK) == 0 ? "ada" : "GAGAL", (unsigned long)Tampil(),
+                Say("potret %s: %s (gambar %lu, %.1f detik)", word, access((g_sd + "/" + word).c_str(), F_OK) == 0 ? "ada" : "GAGAL", (unsigned long)Tampil(),
                     double(HostNs() - stop + 600ull * 1000000000ull) / 1e9);
             } else if (sscanf(line, "screen %99s", word) == 1) {
                 SaveScreen(word);
