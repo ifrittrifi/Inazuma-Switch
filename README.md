@@ -50,6 +50,6 @@ Pipeline yang membuat program mati saat dikompilasi dilewati pada start berikutn
 ## Asal
 
 - Toolkit: [nx-mod/libdol-nx](https://github.com/nx-mod/libdol-nx), libwii-nx.
-- `patches/libdol-nx`, `patches/libwii-nx` dan `sim/pcrun.cpp`, pola `port/native/`: [aryajf/basara-3-nx](https://github.com/aryajf/basara-3-nx) (GPL-3.0-or-later).
+- `patches/libdol-nx`, `patches/libwii-nx`, `sim/pcrun.cpp` dan pola `port/native/`: [aryajf/basara-3-nx](https://github.com/aryajf/basara-3-nx) (GPL-3.0-or-later).
 - `renderer/glsl_spirv_switch.cpp` memakai [glslang](https://github.com/KhronosGroup/glslang).
 - Metode simulasi dan workflow: ifrittrifi/Rune-Frontier.

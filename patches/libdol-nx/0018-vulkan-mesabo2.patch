@@ -1,5 +1,5 @@
 diff --git a/cmake/game/CMakeLists.txt b/cmake/game/CMakeLists.txt
-index 8ec863a..c9efa67 100644
+index 8ec863a..4c17732 100644
 --- a/cmake/game/CMakeLists.txt
 +++ b/cmake/game/CMakeLists.txt
 @@ -223,44 +223,26 @@ if (TARGET WiiCompiled)
@@ -57,12 +57,12 @@ index 8ec863a..c9efa67 100644
 +            message(FATAL_ERROR "the Vulkan renderer needs ${_wiinx_piece}")
 +        endif ()
 +    endforeach ()
-+    target_sources(WiiCompiled PRIVATE "${MESABO2_DIR}/src/elf_stubs.c")
-+    set_source_files_properties("${MESABO2_DIR}/src/elf_stubs.c" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
++    # (a library of its own: a C file in WiiCompiled would want its C++ precompiled header in C)
++    add_library(wiinx_elf_stubs STATIC "${MESABO2_DIR}/src/elf_stubs.c")
 +    # (the archives refer to each other: the chain twice, as MesaBO2-Switch says)
 +    target_link_libraries(WiiCompiled PRIVATE
 +        "${GLSLANG_DIR}/lib/libglslang.a" "${GLSLANG_DIR}/lib/libglslang-default-resource-limits.a"
-+        ${_wiinx_vulkan_chain} ${_wiinx_vulkan_chain} stdc++ m)
++        ${_wiinx_vulkan_chain} wiinx_elf_stubs ${_wiinx_vulkan_chain} wiinx_elf_stubs stdc++ m)
 +    target_link_options(WiiCompiled PRIVATE -pthread -Wl,-z,notext -Wl,-u,vkGetInstanceProcAddr)
      # Every thread gets a 4 MiB stack instead of libnx's 128 KiB default: the
      # shader compiler overflows the default.
