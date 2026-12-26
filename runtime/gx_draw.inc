@@ -427,8 +427,8 @@ void salin_efb(uint32_t data) {
         if (d.h < 1) d.h = 1;
         efb_copies[addr] = {d.kunci, efb_stamp(addr), d.w, d.h};
         ubah_bp = true;            // tekstur yang sedang terpasang bisa berubah arti
-        static uint32_t kali;
-        if (kali++ < 20) host_log("[gx] salinan EFB %d,%d %dx%d -> 0x%08X %dx%d format %u", d.asal[0], d.asal[1], d.asal[2], d.asal[3], addr, d.w, d.h, d.format);
+        static std::map<uint64_t, bool> sudah;
+        if (sudah.size() < 100 && sudah.emplace(uint64_t(addr) << 32 | uint32_t(d.w) << 16 | uint32_t(d.h) << 6 | d.format, true).second) host_log("[gx] salinan EFB %d,%d %dx%d -> 0x%08X %dx%d format %u", d.asal[0], d.asal[1], d.asal[2], d.asal[3], addr, d.w, d.h, d.format);
     }
     g_build.perintah.push_back(d);
     if (data >> 11 & 1) {          // hapus sesudah menyalin

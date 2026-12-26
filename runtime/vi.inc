@@ -39,13 +39,6 @@ extern "C" void guest_idle_tick(void) {
     MemoryInline::Write32Slow(kRetraceCount, count);
     g_retrace++;
     MemoryInline::Write32Slow(kFlushFlag, 0);        // VIFlush: pengaturan layar langsung berlaku
-    // catat tiap pergantian adegan
-    static uint32_t adegan = ~0u, sub = ~0u;
-    if (MemoryInline::Read32Slow(kAdegan) != adegan || MemoryInline::Read32Slow(kSubAdegan) != sub) {
-        adegan = MemoryInline::Read32Slow(kAdegan);
-        sub = MemoryInline::Read32Slow(kSubAdegan);
-        host_log("[adegan] %d/%d pada retrace %llu", (int)adegan, (int)sub, (unsigned long long)g_retrace);
-    }
     pad_classic();
     cheat_tick();
 #ifndef __SWITCH__   // hanya simulasi: di Switch rincian berkala ini membengkakkan log dan menambah tulisan ke SD

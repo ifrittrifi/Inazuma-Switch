@@ -105,17 +105,14 @@ static void poke(uint32_t a, uint32_t v) {
 struct Belok { long h, l, h2, l2, at, kata; };
 static Belok g_belok[8];
 static volatile int g_nbelok;
-static void *adegan_thread(void *) {
-    for (;;) {
-        const long h = int(word(kAdegan)), l = int(word(kSubAdegan));
-        for (int i = 0; i < g_nbelok; i++) {
-            const Belok &b = g_belok[i];
-            if (b.h != h || b.l != l) continue;
-            if (b.at) poke(uint32_t(b.at), uint32_t(b.kata));
-            poke(kAdegan, uint32_t(b.h2)); poke(kSubAdegan, uint32_t(b.l2));
-            host_log("[skrip] belok %ld/%ld -> %ld/%ld", h, l, b.h2, b.l2);
-        }
-        usleep(1000);
+void sim_adegan(uint32_t &h, uint32_t &l) {
+    for (int i = 0; i < g_nbelok; i++) {
+        const Belok &b = g_belok[i];
+        if (b.h != int(h) || b.l != int(l)) continue;
+        if (b.at) poke(uint32_t(b.at), uint32_t(b.kata));
+        host_log("[skrip] belok %d/%d -> %ld/%ld", int(h), int(l), b.h2, b.l2);
+        h = uint32_t(b.h2); l = uint32_t(b.l2);
+        return;
     }
 }
 static uint32_t tugas_menu() {      // fungsi yang sedang dijalankan tugas teratas menu
@@ -197,7 +194,6 @@ int main(int argc, char **argv) {
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 256u << 20);
     pthread_t t, s;
     if (pthread_create(&t, &at, guest_thread, nullptr)) { perror("thread"); return 1; }
-    pthread_create(&s, nullptr, adegan_thread, nullptr);
     if (argc > 5) pthread_create(&s, nullptr, skrip_thread, argv[5]);
     const uint64_t mulai = host_us();
     uint64_t lapor = mulai + 10000000;

@@ -83,6 +83,18 @@ SKIP(802A3E30, "PADRead", ([](CpuContext *x) {
     for (uint32_t i = 0; i < 48; i += 4) MemoryInline::Write32Slow(x->gpr[3] + i, i % 12 == 8 ? 0x0000FF00u : 0);   // err = -1
     x->gpr[3] = 0;
 }(c)))
+// pergantian adegan: r3/r4 = nomor adegan (2 = menu, 3 = pertandingan)
+#ifndef __SWITCH__
+void sim_adegan(uint32_t &h, uint32_t &l);   // sim/host.cpp: skrip uji boleh membelokkan
+#endif
+ASLI(800313B4)
+extern "C" void __wrap_func_800313B4(CpuContext *c) {
+#ifndef __SWITCH__
+    sim_adegan(c->gpr[3], c->gpr[4]);
+#endif
+    host_log("[adegan] %d/%d", (int)c->gpr[3], (int)c->gpr[4]);
+    __real_func_800313B4(c);
+}
 // pesan game: OSReport dicatat sekali tiap jenis (di Wii eceran tidak tampil di mana pun)
 static void pesan_game(const char *jenis, uint32_t fmt, uint32_t lr) {
     static uint32_t sudah[60], n;
