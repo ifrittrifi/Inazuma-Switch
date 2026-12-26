@@ -41,7 +41,12 @@ jobs:
           cp mine/inazuma.yml wc/projects/inazuma/
           cd wc
           dotnet build translator/src/Translator.Cli/Translator.Cli.csproj -c Release > "$RUNNER_TEMP/dotnet.log" || { cat "$RUNNER_TEMP/dotnet.log"; exit 1; }
+          dotnet tool install -g dotnet-stack > /dev/null; export PATH=$PATH:$HOME/.dotnet/tools
           dotnet translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll \
-            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
-            || { tail -n 80 "$GITHUB_WORKSPACE/translate.log"; exit 1; }
-          tail -n 15 "$GITHUB_WORKSPACE/translate.log"; ls build/inazuma/functions | wc -l
+            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml > t.log 2>&1 &
+          for i in 1 2 3; do
+            sleep 100; echo "=== $i"; tail -n 25 t.log
+            jobs -r | grep -q . || break
+            dotnet-stack report -p $(pgrep -f Translator.Cli.dll | head -1) | grep -E "Thread|Translator" | head -60
+          done
+          kill %1 || true

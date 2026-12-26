@@ -4,8 +4,7 @@
 # INCREMENTAL=1: objek di cache dipakai ulang bila isi sumber + header + flag + compiler sama.
 set -euo pipefail
 SRC=$1 INC=$2 OUT=$3 CACHE=$4
-# Header WiiCompiled butuh Clang (GCC tidak bisa), jadi: clang dengan sysroot devkitA64
-# (meniru scripts/build_recomp_aarch64.sh di Gundam3-Switch).
+# Header WiiCompiled butuh Clang (GCC tidak bisa), jadi: clang dengan sysroot devkitA64.
 DKA=${DEVKITPRO:-/opt/devkitpro}/devkitA64
 if [ -z "${CXX:-}" ]; then
   command -v clang++ >/dev/null || { apt-get update -qq && apt-get install -y -qq clang >/dev/null; }

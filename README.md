@@ -1,0 +1,57 @@
+# Inazuma-Switch
+
+Port Inazuma Eleven GO Strikers 2013 Xtreme (Wii, `S5SJHX`, ENG 2.0) ke Nintendo Switch lewat rekompilasi statis.
+Susunan repo, runtime, dan cara build mengikuti [Rune-Frontier](https://github.com/ifrittrifi/Rune-Frontier).
+**Repo ini harus tetap private: berisi kode game.**
+
+## Kartu SD
+
+```
+sdmc:/switch/Inazuma-Switch/
+├── Inazuma-Switch.nro
+├── game/            (hasil ekstrak disc, isinya jangan diubah)
+│   ├── sys/
+│   └── files/
+├── config.toml      (dibuat otomatis)
+├── save/            (dibuat otomatis)
+└── cache/           (dibuat otomatis)
+```
+
+Buka hbmenu lewat title takeover (tahan R saat membuka game), bukan dari Album. Tahan + dan - selama 1 detik untuk keluar.
+Bila ada masalah, kirim `Inazuma-Switch.log`.
+
+Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R, ZL, ZR, +, -, D-pad, dua stik).
+
+## config.toml
+
+| Kunci | Isi |
+|---|---|
+| `[video] resolution` | `2` = 2x (bawaan), `1` = asli Wii, `3` = 3x, `0` = ikut layar (2 handheld, 3 dock) |
+| `[video] widescreen` | `true` = 16:9 (bawaan), `false` = 4:3 |
+| `[cheat] regen_lightning_gauge`, `regen_fire_gauge`, `regen_tp` | angka = persen dari maksimum per detik, `false` = mati |
+| `[cheat] unlock_all_character`, `unlock_all_hissatsu` | `true` / `false`; permanen hanya bila game di-save |
+| `[cheat] money` | angka 0 sampai 99999999 (ditahan di angka itu), `false` = mati |
+
+## Workflow (semua manual)
+
+| Nama | Guna |
+|---|---|
+| `full-build` | bangun NRO dari nol, simpan cache objek |
+| `no-cache-build` | bangun NRO, hanya yang berubah |
+| `translate` | terjemahkan kode saja, untuk memeriksa |
+| `simulasi` | jalankan game di server dengan data cabang `uji-data`; hasil `potret` ada di log |
+
+## Isi repo
+
+| Berkas | Isi |
+|---|---|
+| `game/` | `main.dol`, `InazumaWii.elf`, `CustomCode.bin`: bahan rekompilasi |
+| `inazuma.yml` | proyek penerjemah [WiiCompiled](https://github.com/patchzyy/Wiicompiled) (dipin di workflow) |
+| `tools/gabung_mod.py` | menyatukan mod Xtreme ke `main.dol`, membuat peta fungsi |
+| `runtime/hooks.inc`, `alamat.h` | fungsi SDK yang diganti dan alamatnya |
+| `runtime/*.inc` | thread, alarm, layar, suara (AX), disc, IOS, NAND, kontroler, cheat |
+| `runtime/gx*` | pengurai perintah GX: vertex, tekstur, register |
+| `runtime/gpu.cpp`, `runtime/shader/` | perender Vulkan (NVK dari [MesaBO2-Switch](https://github.com/ifrittrifi/MesaBO2-Switch)); `tools/gen_shaders.py` membuat `shaders.h` |
+| `sim/` | simulasi PC dan uji perender (`gputest.cpp`) |
+
+`main.dol` gabungan ikut di dalam NRO (romfs); berkas lain dibaca dari `game/` di kartu SD.

@@ -1,4 +1,4 @@
-# Hanya yang berubah dikompilasi ulang (objek lama diambil dari cache). Nama mengikuti Gundam3-Switch.
+# Hanya yang berubah dikompilasi ulang (objek lama diambil dari cache).
 name: no-cache-build
 on:
   workflow_dispatch:   # hanya manual
