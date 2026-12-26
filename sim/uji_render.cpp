@@ -221,6 +221,8 @@ static void* Jalan(void*) {
 }
 
 int main() {
+    std::freopen("sdmc:/switch/Inazuma-Switch/logs/uji.log", "w", stderr);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     pthread_attr_t a;
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 8 << 20);
