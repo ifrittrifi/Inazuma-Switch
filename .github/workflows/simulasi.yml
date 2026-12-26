@@ -92,7 +92,7 @@ jobs:
           TOMBOL2: ${{ inputs.tombol2 }}
           CONFIG: ${{ inputs.config }}
         run: |
-          export SIM_DIR=$RUNNER_TEMP/sd VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          export SIM_RINCI=1 SIM_DIR=$RUNNER_TEMP/sd VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           mkdir -p "$SIM_DIR/game"; python3 mine/tools/susun_uji.py uji "$SIM_DIR/game"
           [ -z "$CONFIG" ] || tr ';' '\n' <<< "$CONFIG" > "$SIM_DIR/config.toml"
           jalan() {

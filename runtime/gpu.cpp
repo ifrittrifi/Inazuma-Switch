@@ -285,7 +285,7 @@ void barrier(VkCommandBuffer cmd, VkImage img, VkImageLayout from, VkImageLayout
 }
 // buat tekstur yang belum ada di GPU dan rekam penyalinannya
 bool upload(VkCommandBuffer cmd, unsigned slot, const GxFrame &f) {
-    static const GxTexture white{0, 1, 1, 1, false, {255, 255, 255, 255}};
+    static const GxTexture white{0, 1, 1, 1, 0, 0, false, {255, 255, 255, 255}};
     std::vector<const GxTexture *> todo;
     auto want = [&](const GxTexture *t) {
         const auto it = textures.find(t->id);

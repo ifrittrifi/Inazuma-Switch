@@ -192,7 +192,7 @@ std::shared_ptr<const GxTexture> texture(uint32_t map) {
     c.hash = hash;
     auto t = std::make_shared<GxTexture>();
     t->id = next_id++;
-    t->w = w; t->h = h; t->tingkat = tingkat;
+    t->w = w; t->h = h; t->tingkat = tingkat; t->alamat = addr; t->format = fmt;
     t->bc1 = fmt == 14 && !(w & 3) && !(h & 3);
     size_t total = 0;
     auto isi = [&](int i) { const int a = std::max(1, w >> i), b = std::max(1, h >> i);

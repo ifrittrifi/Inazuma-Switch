@@ -93,6 +93,42 @@ static volatile uint32_t g_tombol;
 static pthread_mutex_t g_potretLock = PTHREAD_MUTEX_INITIALIZER;
 static std::string g_potret;        // nama berkas yang diminta
 static volatile sig_atomic_t g_done;
+// rincian frame yang dipotret: tekstur tiap gambar di log, dan semua teksturnya dalam satu lembar PPM
+static void rinci(const GxFrame &fr, const std::string &nama) {
+    std::map<uint64_t, std::pair<int, const GxTexture *>> semua;
+    std::map<std::string, int> sudah;
+    int no = 0;
+    for (const GxPerintah &p : fr.perintah) {
+        if (p.jenis != GX_GAMBAR) { host_log("[rinci] perintah %d dari %d,%d %dx%d ke %dx%d format %u", p.jenis, p.asal[0], p.asal[1], p.asal[2], p.asal[3], p.w, p.h, p.format); continue; }
+        const GxPipe &k = fr.pipa[p.pipa];
+        char b[600]; int n = snprintf(b, sizeof b, "pipa=%u tahap=%u kanal=%u tex=%u ind=%u campur=%X dalam=%X buang=%X xf=%X", p.pipa, k.spek[GX_SPEK_VERT], k.spek[4], k.spek[5], k.spek[GX_SPEK_VERT + 83], k.campur, k.dalam, k.bentuk, k.spek[0]);
+        for (int m = 0; m < 8; m++) {
+            if (p.ikat[m].salinan) n += snprintf(b + n, sizeof b - n, " %d:SALIN(%X s%08X)", m, p.ikat[m].salinan, p.ikat[m].sampler);
+            else if (const GxTexture *t = p.ikat[m].tex.get()) {
+                auto it = semua.emplace(t->id, std::make_pair(int(semua.size()), t)).first;
+                n += snprintf(b + n, sizeof b - n, " %d:#%d(%07X %dx%d f%u m%d s%08X)", m, it->second.first, t->alamat, t->w, t->h, t->format, t->tingkat, p.ikat[m].sampler);
+            }
+        }
+        if (sudah[b]++ == 0 && no++ < 90) host_log("[rinci] n=%u %s", p.jumlah, b);
+    }
+    const int S = 96, K = 16, L = (int(semua.size()) + K - 1) / K;
+    std::vector<uint8_t> px(size_t(S * K) * (S * std::max(L, 1)) * 3, 60);
+    for (auto &[id, v] : semua) {
+        const GxTexture *t = v.second;
+        for (int y = 0; y < S - 2; y++) for (int x = 0; x < S - 2; x++) {
+            const int u = x * t->w / (S - 2), w = y * t->h / (S - 2);
+            uint8_t c[4];
+            if (t->bc1) {
+                const uint8_t *q = &t->px[size_t((w / 4) * ((t->w + 3) / 4) + u / 4) * 8];
+                const uint32_t a = q[0] | q[1] << 8, d = q[2] | q[3] << 8, i = (q[4 + w % 4] >> (2 * (u % 4))) & 3;
+                const int e[2][3] = {{int(a >> 11) * 8, int(a >> 5 & 63) * 4, int(a & 31) * 8}, {int(d >> 11) * 8, int(d >> 5 & 63) * 4, int(d & 31) * 8}};
+                for (int k = 0; k < 3; k++) c[k] = uint8_t(i == 0 ? e[0][k] : i == 1 ? e[1][k] : i == 2 ? (2 * e[0][k] + e[1][k]) / 3 : (e[0][k] + 2 * e[1][k]) / 3);
+            } else memcpy(c, &t->px[(size_t(w) * t->w + u) * 4], 4);
+            memcpy(&px[(size_t(v.first / K * S + y) * (S * K) + v.first % K * S + x) * 3], c, 3);
+        }
+    }
+    if (FILE *f = fopen(ina_path(("tekstur_" + nama).c_str()).c_str(), "wb")) { fprintf(f, "P6 %d %d 255\n", S * K, S * std::max(L, 1)); fwrite(px.data(), 1, px.size(), f); fclose(f); }
+}
 extern "C" void host_pad_get(HostPad *out) { *out = HostPad{}; out->buttons = g_tombol; }
 
 static uint32_t word(uint32_t a) {
@@ -247,6 +283,7 @@ int main(int argc, char **argv) {
         if (ambil) {
             size_t n = 0;
             for (const GxPerintah &p : fr.perintah) n += p.jenis == GX_GAMBAR;
+            if (getenv("SIM_RINCI")) rinci(fr, nama);
             host_log("[potret] %s %s: %zu gambar, %zu vertex byte, %zu register byte, %zu pipeline", nama.c_str(), ok ? "ok" : "GAGAL", n, fr.vertex.size(), fr.reg.size(), fr.pipa.size());
             pthread_mutex_lock(&g_potretLock); g_potret.clear(); pthread_mutex_unlock(&g_potretLock);
         }

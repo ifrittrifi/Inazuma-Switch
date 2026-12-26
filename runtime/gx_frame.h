@@ -8,6 +8,7 @@
 struct GxTexture {
     uint64_t id;
     int w, h, tingkat;              // tingkat = jumlah mipmap
+    uint32_t alamat, format;        // di memori game (untuk pelacakan)
     bool bc1;                       // CMPR disimpan sebagai BC1, selebihnya RGBA8
     std::vector<uint8_t> px;        // semua tingkat berurutan
 };
