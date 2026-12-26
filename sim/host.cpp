@@ -39,6 +39,7 @@ static void stack_dump(const char *why) {
     printf("----- %s: tumpukan panggilan\n", why); fflush(stdout);
     backtrace_symbols_fd(f, n, STDOUT_FILENO);
 }
+void sim_tumpukan(const char *s) { stack_dump(s); }
 extern "C" void host_guest_halt(void) { stack_dump("berhenti"); _exit(0); }
 
 // ---- suara: pemutar tiruan menghabiskan 32000 sampel per detik; mentahannya ke SIM_SUARA ----
@@ -205,6 +206,12 @@ int main(int argc, char **argv) {
             guest_status();
             pthread_kill(g_fiberRunning ? g_fiberRunning : t, SIGUSR1);
             lapor += 10000000;
+            static uint32_t diam;
+            const uint32_t retrace = word(kRetraceCount);
+            static uint32_t lalu;
+            diam = retrace == lalu ? diam + 1 : 0;
+            lalu = retrace;
+            if (diam >= 3) { host_log("[sim] macet, dihentikan"); usleep(300000); break; }
         }
         if (!gx_take_frame(fr)) { usleep(1000); continue; }
         frame++;

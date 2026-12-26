@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstring>
 
+#ifndef __SWITCH__
+void sim_tumpukan(const char *);   // sim/host.cpp
+#endif
 namespace GuestFlat { bool g_requiresCheckedAccess = true; }
 namespace RecompMod { std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]{}; }
 
@@ -37,6 +40,9 @@ uint8_t *ptr(uint32_t a, uint32_t len) {
     return nullptr;
 }
 void bad_access(const char *what, uint32_t a) {
+#ifndef __SWITCH__
+    if (bad < 3) sim_tumpukan(what);
+#endif
     if (bad < 50) host_log("[mem] %s di luar RAM: 0x%08X", what, a);
     if (++bad > 100000) { host_log("[mem] terlalu banyak akses salah, berhenti"); host_guest_halt(); }
 }
