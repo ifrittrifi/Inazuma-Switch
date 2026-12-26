@@ -77,4 +77,47 @@ for name, size in (("FlatHost", "Size"), ("ReadableHost", "8"), ("WritableHost",
 
 # x86-64 (simulasi) harus berperilaku sama dengan Switch: periksa saat jalan, bukan dilipat.
 sub(inc / "flat_memory.h", r"#define MKW_GUEST_FLAT_FIXED_PAGE_SIZE 1\n", "")
+
+# Analisis kontrak register antarfungsi: pada fungsi yang saling memanggil hasilnya bisa berganti-ganti tanpa henti
+# (terjadi pada kode Inazuma). Sesudah 64 putaran, hasil lama dan baru digabung ke arah yang lebih hati-hati
+# (dibaca/mungkin ditulis = gabungan, pasti ditulis = irisan), sehingga pasti berhenti dan tetap benar.
+ana = Path(sys.argv[1]) / "translator/src/Translator.Core/Analysis/GuestAbiInterproceduralAnalyzer.cs"
+sub(ana, r"        while \(true\)\n        \{\n            var worklistCount = 0;", "        var putaran = 0;\n        while (true)\n        {\n            ++putaran;\n            var worklistCount = 0;")
+sub(ana, r"(var next = GuestAbiContractAnalyzer\.Analyze\(Body\(ordinal\), visible\);\n)",
+    lambda m: m.group(1) + "                if (putaran > 64) next = Gabung(current[ordinal], next);\n")
+sub(ana, r"(?=    private static bool Equivalent\()", '''    private static GuestAbiContract Gabung(GuestAbiContract a, GuestAbiContract b) => b with
+    {
+        GprReadBeforeWriteMask = a.GprReadBeforeWriteMask | b.GprReadBeforeWriteMask,
+        GprPossibleWriteMask = a.GprPossibleWriteMask | b.GprPossibleWriteMask,
+        GprReturnMask = a.GprReturnMask | b.GprReturnMask,
+        FprReadBeforeWriteMask = a.FprReadBeforeWriteMask | b.FprReadBeforeWriteMask,
+        FprPossibleWriteMask = a.FprPossibleWriteMask | b.FprPossibleWriteMask,
+        FprReturnMask = a.FprReturnMask | b.FprReturnMask,
+        CrReadBeforeWriteMask = (byte)(a.CrReadBeforeWriteMask | b.CrReadBeforeWriteMask),
+        CrPossibleWriteMask = (byte)(a.CrPossibleWriteMask | b.CrPossibleWriteMask),
+        ReadsXerBeforeWrite = a.ReadsXerBeforeWrite || b.ReadsXerBeforeWrite,
+        MayWriteXer = a.MayWriteXer || b.MayWriteXer,
+        ReadsCtrBeforeWrite = a.ReadsCtrBeforeWrite || b.ReadsCtrBeforeWrite,
+        MayWriteCtr = a.MayWriteCtr || b.MayWriteCtr,
+        ReadsLrBeforeWrite = a.ReadsLrBeforeWrite || b.ReadsLrBeforeWrite,
+        MayWriteLr = a.MayWriteLr || b.MayWriteLr,
+        ReadsFpscrBeforeWrite = a.ReadsFpscrBeforeWrite || b.ReadsFpscrBeforeWrite,
+        MayWriteFpscr = a.MayWriteFpscr || b.MayWriteFpscr,
+        GqrReadBeforeWriteMask = (byte)(a.GqrReadBeforeWriteMask | b.GqrReadBeforeWriteMask),
+        GqrPossibleWriteMask = (byte)(a.GqrPossibleWriteMask | b.GqrPossibleWriteMask),
+        HidReadBeforeWriteMask = (byte)(a.HidReadBeforeWriteMask | b.HidReadBeforeWriteMask),
+        HidPossibleWriteMask = (byte)(a.HidPossibleWriteMask | b.HidPossibleWriteMask),
+        GprDefiniteWriteMask = a.GprDefiniteWriteMask & b.GprDefiniteWriteMask,
+        FprDefiniteWriteMask = a.FprDefiniteWriteMask & b.FprDefiniteWriteMask,
+        CrDefiniteWriteMask = (byte)(a.CrDefiniteWriteMask & b.CrDefiniteWriteMask),
+        DefinitelyWritesXer = a.DefinitelyWritesXer && b.DefinitelyWritesXer,
+        DefinitelyWritesCtr = a.DefinitelyWritesCtr && b.DefinitelyWritesCtr,
+        DefinitelyWritesLr = a.DefinitelyWritesLr && b.DefinitelyWritesLr,
+        DefinitelyWritesFpscr = a.DefinitelyWritesFpscr && b.DefinitelyWritesFpscr,
+        GqrDefiniteWriteMask = (byte)(a.GqrDefiniteWriteMask & b.GqrDefiniteWriteMask),
+        HidDefiniteWriteMask = (byte)(a.HidDefiniteWriteMask & b.HidDefiniteWriteMask),
+        BoundaryFlags = a.BoundaryFlags | b.BoundaryFlags
+    };
+
+''')
 print("patch_wc: ok")
