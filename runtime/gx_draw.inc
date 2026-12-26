@@ -5,9 +5,9 @@ int32_t tevraw[8][4];              // [0-3] register PREV..C2, [4-7] konstanta K
 bool ubah_xf = true, ubah_bp = true;   // ada register yang nilainya berubah sejak perintah gambar terakhir
 GxFrame g_build, g_ready;          // sedang disusun / siap diambil thread tampilan
 bool g_has_ready;
-volatile uint32_t g_jarak_us = 16667;
 pthread_mutex_t front_lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t front_cond = PTHREAD_COND_INITIALIZER;
+uint64_t g_tunggu_layar;           // lama pengurai menunggu frame sebelumnya diambil GPU
 
 float xff(uint32_t a) { float f; memcpy(&f, &xf[a], 4); return f; }
 
@@ -32,19 +32,6 @@ void tev_register(uint32_t reg, uint32_t data) {
 }
 
 // ---------------- blok register untuk shader ----------------
-struct BlokXf {                    // = Xf di gx.vert (std140)
-    float pos[64][4], nrm[32][4], post[64][4];
-    struct { int32_t warna[4]; float cosatt[4], distatt[4], pos[4], dir[4]; } lampu[8];
-    int32_t amb[2][4], mat[2][4];
-    float proj[4], projz[4], vp[4], vpz[4];
-    uint32_t mtx[4];
-};
-struct BlokTev {                   // = Tev di gx.frag
-    int32_t reg0[4][4], konst[4][4];
-    float ukuran[8][4];
-    int32_t indm[6][4], lain[4];
-    float kabutw[4], kabutp[4];
-};
 // blok yang isinya sama dengan blok sejenis sebelumnya di frame ini dipakai ulang
 struct Lalu { bool ada; uint32_t at; } g_xf_lalu, g_tev_lalu;
 uint32_t taruh(const void *p, size_t n, Lalu &l) {
@@ -55,7 +42,7 @@ uint32_t taruh(const void *p, size_t n, Lalu &l) {
     l = {true, uint32_t(at)};
     return uint32_t(at);
 }
-void warna4(int32_t *o, uint32_t v) { o[0] = v >> 24; o[1] = (v >> 16) & 255; o[2] = (v >> 8) & 255; o[3] = v & 255; }
+void warna4(float *o, uint32_t v) { for (int i = 0; i < 4; i++) o[i] = float(v >> (24 - 8 * i) & 255) / 255.0f; }
 
 uint32_t blok_xf() {
     static BlokXf b;
@@ -85,26 +72,40 @@ float float20(uint32_t v) {        // bilangan 20 bit register kabut
 }
 uint32_t blok_tev() {
     static BlokTev b;
-    memcpy(b.reg0, tevraw[0], sizeof b.reg0);
-    memcpy(b.konst, tevraw[4], sizeof b.konst);
-    for (auto &k : b.konst) for (int32_t &v : k) v &= 255;
+    for (int i = 0; i < 4; i++)
+        for (int k = 0; k < 4; k++) {
+            b.reg0[i][k] = float(tevraw[i][k]) / 255.0f;
+            b.reg8[i][k] = float(tevraw[i][k] & 255) / 255.0f;
+            b.konst[i][k] = float(tevraw[4 + i][k] & 255) / 255.0f;
+        }
+    float koord[8][2], ukur[8][2];
     for (int i = 0; i < 8; i++) {
         int w, h; tex_size(i, w, h);
-        b.ukuran[i][0] = float((bpreg[0x30 + 2 * i] & 0xFFFF) + 1);
-        b.ukuran[i][1] = float((bpreg[0x31 + 2 * i] & 0xFFFF) + 1);
-        b.ukuran[i][2] = float(w); b.ukuran[i][3] = float(h);
+        ukur[i][0] = float(w); ukur[i][1] = float(h);
+        koord[i][0] = float((bpreg[0x30 + 2 * i] & 0xFFFF) + 1);
+        koord[i][1] = float((bpreg[0x31 + 2 * i] & 0xFFFF) + 1);
+    }
+    const uint32_t ntahap = ((bpreg[0] >> 10) & 15) + 1;
+    for (uint32_t s = 0; s < 16; s++)
+        for (int k = 0; k < 2; k++) {
+            const uint32_t o = s < ntahap ? bpreg[0x28 + s / 2] >> (s & 1 ? 12 : 0) : 0;
+            b.skala[s][k] = koord[o >> 3 & 7][k] / ukur[o & 7][k];
+            b.skala[s][2 + k] = koord[o >> 3 & 7][k];
+        }
+    for (int i = 0; i < 4; i++) {
+        const uint32_t rf = bpreg[0x27] >> (6 * i), sk = bpreg[0x25 + i / 2] >> (i & 1 ? 8 : 0);
+        for (int k = 0; k < 2; k++) b.skalat[i][k] = koord[rf >> 3 & 7][k] / float(1u << (sk >> (4 * k) & 15)) / ukur[rf & 7][k];
     }
     auto s11 = [](uint32_t v) { return int32_t(v << 21) >> 21; };
     for (int i = 0; i < 3; i++) {
         const uint32_t p = bpreg[6 + 3 * i], q = bpreg[7 + 3 * i], r = bpreg[8 + 3 * i];
-        const int32_t s = int32_t((p >> 22 & 3) | (q >> 22 & 3) << 2 | (r >> 22 & 3) << 4);
-        const int32_t m[8] = {s11(p), s11(q), s11(r), s, s11(p >> 11), s11(q >> 11), s11(r >> 11), 0};
+        const float s = ldexpf(1.0f, int((p >> 22 & 3) | (q >> 22 & 3) << 2 | (r >> 22 & 3) << 4) - 17);
+        const float m[8] = {s11(p) * s / 1024, s11(q) * s / 1024, s11(r) * s / 1024, s / 256, s11(p >> 11) * s / 1024, s11(q >> 11) * s / 1024, s11(r >> 11) * s / 1024, 0};
         memcpy(b.indm[2 * i], m, sizeof m);
     }
-    b.lain[0] = bpreg[0xF3] & 255; b.lain[1] = (bpreg[0xF3] >> 8) & 255; b.lain[2] = bpreg[0x42] & 255;
-    b.lain[3] = int32_t((bpreg[0x25] & 0xFF) | (bpreg[0x25] >> 8 & 0xFF) << 8 | (bpreg[0x26] & 0xFF) << 16 | (bpreg[0x26] >> 8 & 0xFF) << 24);
+    b.lain[0] = float(bpreg[0xF3] & 255); b.lain[1] = float((bpreg[0xF3] >> 8) & 255); b.lain[2] = float(bpreg[0x42] & 255) / 255.0f;
     const uint32_t kw = bpreg[0xF2];
-    b.kabutw[0] = float(kw >> 16 & 255); b.kabutw[1] = float(kw >> 8 & 255); b.kabutw[2] = float(kw & 255);
+    for (int k = 0; k < 3; k++) b.kabutw[k] = float(kw >> (16 - 8 * k) & 255) / 255.0f;
     b.kabutp[0] = float20(bpreg[0xEE]); b.kabutp[1] = float(bpreg[0xEF] & 0xFFFFFF); b.kabutp[2] = float20(bpreg[0xF1]);
     b.kabutp[3] = float(1u << (bpreg[0xF0] & 31));
     return taruh(&b, sizeof b, g_tev_lalu);
@@ -112,7 +113,7 @@ uint32_t blok_tev() {
 
 // ---------------- vertex ----------------
 struct Attr { uint32_t mode, at, fmt, n; float scale; const uint8_t *base; uint32_t limit, stride, size; };
-struct Plan { uint32_t versi, vfmt, stride, nmtx; uint8_t mtx_ke[9]; Attr pos, nrm, col[2], uv[8]; };
+struct Plan { uint64_t sidik; uint32_t versi, vfmt, stride, nmtx; uint8_t mtx_ke[9]; Attr pos, nrm, col[2], uv[8]; };
 Plan g_plan[8];
 uint32_t bagian_byte(uint32_t fmt) { return comp_bytes(fmt); }
 
@@ -164,6 +165,14 @@ const Plan &plan_vertex(uint32_t f) {
     attr_dasar(pl.nrm, 1);
     attr_dasar(pl.col[0], 2);
     attr_dasar(pl.col[1], 3);
+    // sidik susunan: format, larik sumber, dan langkahnya
+    uint64_t s = 0xCBF29CE484222325ull;
+    auto campur = [&](uint64_t v) { s = (s ^ v) * 0x9E3779B97F4A7C15ull; s ^= s >> 32; };
+    campur(uint64_t(a) << 32 | b); campur(uint64_t(cg) << 32 | vcd_lo); campur(vcd_hi);
+    auto larik = [&](const Attr &x) { if (x.mode > 1) { campur(uint64_t(uintptr_t(x.base))); campur(uint64_t(x.stride) << 32 | x.limit); } };
+    larik(pl.pos); larik(pl.nrm); larik(pl.col[0]); larik(pl.col[1]);
+    for (const Attr &x : pl.uv) larik(x);
+    pl.sidik = s;
     pl.vfmt = (nm ? 1 : 0) | (pl.col[0].mode ? 2 : 0) | (pl.col[1].mode ? 4 : 0) | (pl.nmtx ? 8 : 0) | nuv << 4;
     pl.stride = 12 + (nm ? 12 : 0) + (pl.col[0].mode ? 4 : 0) + (pl.col[1].mode ? 4 : 0) + (pl.nmtx ? 12 : 0) + nuv * 8;
     return pl;
@@ -207,10 +216,7 @@ template <int N> void angka(const uint8_t *src, uint32_t count, uint32_t vsize, 
     default: isi([](const uint8_t *p, uint32_t k) { const uint32_t v = be32(p + 4 * k); float f; memcpy(&f, &v, 4); return f; }); break;
     }
 }
-void tulis_vertex(const Plan &pl, const uint8_t *src, uint32_t count, uint32_t vsize) {
-    const size_t awal = g_build.vertex.size();
-    g_build.vertex.resize(awal + size_t(count) * pl.stride);
-    uint8_t *out = g_build.vertex.data() + awal;
+void tulis_vertex_ke(const Plan &pl, const uint8_t *src, uint32_t count, uint32_t vsize, uint8_t *out) {
     if (pl.pos.mode) angka<3>(src, count, vsize, pl.pos, out, pl.stride);
     else for (uint32_t i = 0; i < count; i++) memset(out + i * pl.stride, 0, 12);
     out += 12;
@@ -235,6 +241,12 @@ void tulis_vertex(const Plan &pl, const uint8_t *src, uint32_t count, uint32_t v
         if (pl.uv[i].mode) angka<2>(src, count, vsize, pl.uv[i], out, pl.stride);
         else for (uint32_t k = 0; k < count; k++) memset(out + k * pl.stride, 0, 8);
     }
+}
+
+void tulis_vertex(const Plan &pl, const uint8_t *src, uint32_t count, uint32_t vsize) {
+    const size_t awal = g_build.vertex.size();
+    g_build.vertex.resize(awal + size_t(count) * pl.stride);
+    tulis_vertex_ke(pl, src, count, vsize, g_build.vertex.data() + awal);
 }
 
 // ---------------- keadaan gambar ----------------
@@ -317,7 +329,7 @@ void susun_gunting(int16_t *g) {
 }
 
 GxPerintah g_kini;                 // perintah yang sedang diisi; masih bisa disambung bila keadaannya sama
-bool g_sambung, g_dobel;            // g_dobel: perintah terakhir berpasangan (warna, lalu alfa tetap)
+bool g_sambung;
 uint32_t g_xf_at, g_tev_at, g_nvertex;
 void putus() { g_sambung = false; }
 bool sama_keadaan(const GxPerintah &a, const GxPerintah &b) {
@@ -327,67 +339,57 @@ bool sama_keadaan(const GxPerintah &a, const GxPerintah &b) {
     return true;
 }
 
-void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
-    const uint32_t prim = (op >> 3) & 7;
-    const uint32_t buang = (bpreg[0] >> 14) & 3, bentuk = prim >= 7 ? 2 : prim >= 5 ? 1 : 0;
-    if (!count || (bentuk == 0 && (buang == 3 || count < 3))) return;
-    if (op == 0x98 && count == 8) {    // __GXSendFlushPrim: delapan vertex nol untuk membilas pipa GPU, tidak menggambar apa pun
-        uint32_t i = 0;
-        while (i < count * vsize && !data[i]) i++;
-        if (i == count * vsize) return;
-    }
-    const Plan &pl = plan_vertex(op & 7);
+uint32_t bentuk_prim(uint32_t prim) { return prim >= 7 ? 2 : prim >= 5 ? 1 : 0; }
+
+// Pastikan perintah terakhir cocok dengan keadaan sekarang dan masih muat `count` vertex; bila tidak, mulai yang baru.
+void siap_gambar(uint32_t bentuk, uint32_t count, const Plan &pl) {
     static uint32_t bentuk_lalu, vfmt_lalu, stride_lalu;
-    const bool sama = g_sambung && !ubah_xf && !ubah_bp && bentuk == bentuk_lalu && pl.vfmt == vfmt_lalu && pl.stride == stride_lalu;
-    if (!sama || g_nvertex + count > 65535) {
-        static GxPipe p;
-        static GxPerintah lama;
-        const bool lanjut = g_sambung && g_nvertex + count <= 65535 && pl.vfmt == vfmt_lalu && pl.stride == stride_lalu;
-        if (lanjut) lama = g_kini;
-        const bool baru = g_build.perintah.empty() || !g_sambung;
-        if (baru || ubah_xf) g_xf_at = blok_xf();
-        if (baru || ubah_bp) g_tev_at = blok_tev();
-        susun_pipa(p, pl.vfmt, pl.stride);
-        p.bentuk = bentuk | (bentuk == 0 ? buang << 4 : 0);
-        g_kini.jenis = GX_GAMBAR;
-        susun_ikatan(g_kini, p);
-        susun_gunting(g_kini.gunting);
-        const bool alfa_tetap = (bpreg[0x42] >> 8 & 1) && (p.campur >> 9 & 1);
-        if (alfa_tetap && (p.campur & 1)) p.campur &= ~(1u << 9);     // alfa ditulis perintah kedua di bawah
-        else if (alfa_tetap) spek_f(p, 117) = 1;
-        g_kini.pipa = nomor_pipa(p);
-        g_kini.xf = g_xf_at;
-        g_kini.tev = g_tev_at;
-        ubah_xf = ubah_bp = false;
-        bentuk_lalu = bentuk; vfmt_lalu = pl.vfmt; stride_lalu = pl.stride;
-        // register berubah tetapi hasilnya sama dengan perintah sebelumnya: tetap disambung
-        const bool dobel = alfa_tetap && !spek_f(p, 117);
-        if (!(lanjut && dobel == g_dobel && sama_keadaan(g_kini, lama))) {
-            g_kini.vertex = uint32_t(g_build.vertex.size());
-            g_kini.indeks = uint32_t(g_build.indeks.size());
-            g_kini.jumlah = 0;
-            g_build.perintah.push_back(g_kini);
-            g_nvertex = 0;
-            // pasangan tidak bisa disambung bila campurannya membaca alfa yang sudah tersimpan
-            g_sambung = !(dobel && ((p.campur >> 1 & 7) >= 6 || (p.campur >> 4 & 7) >= 6));
-            g_dobel = dobel;
-            if (dobel) {           // campuran memakai alfa asli, tetapi alfa yang disimpan konstanta: gambar dua kali
-                p.campur = 1u << 9;
-                p.dalam &= ~(1u << 4);
-                if (p.dalam & 1) p.dalam = 1 | 3 << 1;     // kedalaman sudah ditulis perintah pertama
-                spek_f(p, 117) = 1;
-                GxPerintah dua = g_kini;
-                dua.pipa = nomor_pipa(p);
-                g_build.perintah.push_back(dua);
-            }
-        }
+    const bool muat = g_sambung && g_nvertex + count <= 65535 && pl.vfmt == vfmt_lalu && pl.stride == stride_lalu;
+    if (muat && !ubah_xf && !ubah_bp && bentuk == bentuk_lalu) return;
+    static GxPipe p;
+    static GxPerintah lama;
+    if (muat) lama = g_kini;
+    const bool baru = g_build.perintah.empty() || !g_sambung;
+    if (baru || ubah_xf) g_xf_at = blok_xf();
+    if (baru || ubah_bp) g_tev_at = blok_tev();
+    susun_pipa(p, pl.vfmt, pl.stride);
+    p.bentuk = bentuk | (bentuk == 0 ? (bpreg[0] >> 14 & 3) << 4 : 0);
+    g_kini.jenis = GX_GAMBAR;
+    susun_ikatan(g_kini, p);
+    susun_gunting(g_kini.gunting);
+    if ((bpreg[0x42] >> 8 & 1) && (p.campur >> 9 & 1)) {
+        // alfa yang disimpan konstanta; bila campurannya memakai alfa asli, alfa itu dikirim lewat keluaran kedua
+        const uint32_t s = p.campur >> 1 & 7, t = p.campur >> 4 & 7;
+        const bool asli = (p.campur & 1) && !(p.campur >> 7 & 1) && ((s & 6) == 4 || (t & 6) == 4);
+        spek_f(p, 117) = asli ? 2 : 1;
+        if (asli) p.campur |= 1u << 10;
     }
-    const uint32_t dasar = g_nvertex;
-    tulis_vertex(pl, data, count, vsize);
-    g_nvertex += count;
-    std::vector<uint16_t> &ix = g_build.indeks;
-    const size_t awal = ix.size();
-    auto tiga = [&](uint32_t a, uint32_t b, uint32_t c) { ix.push_back(uint16_t(dasar + a)); ix.push_back(uint16_t(dasar + b)); ix.push_back(uint16_t(dasar + c)); };
+    g_kini.pipa = nomor_pipa(p);
+    g_kini.xf = g_xf_at;
+    g_kini.tev = g_tev_at;
+    ubah_xf = ubah_bp = false;
+    bentuk_lalu = bentuk; vfmt_lalu = pl.vfmt; stride_lalu = pl.stride;
+    if (muat && sama_keadaan(g_kini, lama)) return;    // register berubah tetapi hasilnya sama: tetap disambung
+    g_kini.vertex = uint32_t(g_build.vertex.size());
+    g_kini.indeks = uint32_t(g_build.indeks.size());
+    g_kini.jumlah = 0;
+    g_build.perintah.push_back(g_kini);
+    g_nvertex = 0;
+    g_sambung = true;
+}
+// indeks satu primitif ke daftar segitiga/garis/titik; peta (boleh kosong) = nomor vertex sesudah yang kembar disatukan
+uint32_t jumlah_indeks(uint32_t prim, uint32_t count) {
+    switch (prim) {
+    case 0: case 1: return count / 4 * 6 + (count % 4 == 3 ? 3 : 0);
+    case 2: return count / 3 * 3;
+    case 3: case 4: return count < 3 ? 0 : (count - 2) * 3;
+    case 5: return count / 2 * 2;
+    case 6: return count < 2 ? 0 : (count - 1) * 2;
+    default: return count;
+    }
+}
+template <class P> void tulis_indeks(uint16_t *o, uint32_t prim, uint32_t count, P peta) {
+    auto tiga = [&](uint32_t a, uint32_t b, uint32_t c) { o[0] = peta(a); o[1] = peta(b); o[2] = peta(c); o += 3; };
     switch (prim) {
     case 0: case 1:
         for (uint32_t i = 0; i + 3 < count; i += 4) { tiga(i, i + 1, i + 2); tiga(i, i + 2, i + 3); }
@@ -396,13 +398,168 @@ void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
     case 2: for (uint32_t i = 0; i + 2 < count; i += 3) tiga(i, i + 1, i + 2); break;
     case 3: for (uint32_t i = 0; i + 2 < count; i++) i & 1 ? tiga(i + 1, i, i + 2) : tiga(i, i + 1, i + 2); break;
     case 4: for (uint32_t i = 1; i + 1 < count; i++) tiga(0, i, i + 1); break;
-    case 5: for (uint32_t i = 0; i + 1 < count; i += 2) { ix.push_back(uint16_t(dasar + i)); ix.push_back(uint16_t(dasar + i + 1)); } break;
-    case 6: for (uint32_t i = 0; i + 1 < count; i++) { ix.push_back(uint16_t(dasar + i)); ix.push_back(uint16_t(dasar + i + 1)); } break;
-    default: for (uint32_t i = 0; i < count; i++) ix.push_back(uint16_t(dasar + i)); break;
+    case 5: for (uint32_t i = 0; i + 1 < count; i += 2) { *o++ = peta(i); *o++ = peta(i + 1); } break;
+    case 6: for (uint32_t i = 0; i + 1 < count; i++) { *o++ = peta(i); *o++ = peta(i + 1); } break;
+    default: for (uint32_t i = 0; i < count; i++) *o++ = peta(i); break;
     }
-    const uint32_t tambah = uint32_t(ix.size() - awal);
-    g_build.perintah.back().jumlah += tambah;
-    if (g_dobel) g_build.perintah[g_build.perintah.size() - 2].jumlah += tambah;
+}
+
+void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
+    const uint32_t prim = (op >> 3) & 7, bentuk = bentuk_prim(prim);
+    if (!count || (bentuk == 0 && ((bpreg[0] >> 14 & 3) == 3 || count < 3))) return;
+    if (op == 0x98 && count == 8) {    // __GXSendFlushPrim: delapan vertex nol untuk membilas pipa GPU, tidak menggambar apa pun
+        uint32_t i = 0;
+        while (i < count * vsize && !data[i]) i++;
+        if (i == count * vsize) return;
+    }
+    const Plan &pl = plan_vertex(op & 7);
+    siap_gambar(bentuk, count, pl);
+    const uint32_t dasar = g_nvertex, n = jumlah_indeks(prim, count);
+    tulis_vertex(pl, data, count, vsize);
+    g_nvertex += count;
+    const size_t awal = g_build.indeks.size();
+    g_build.indeks.resize(awal + n);
+    tulis_indeks(g_build.indeks.data() + awal, prim, count, [dasar](uint32_t i) { return uint16_t(dasar + i); });
+    g_build.perintah.back().jumlah += n;
+}
+
+// ---------------- model yang tidak berubah ----------------
+// Primitif berurutan di dalam display list diurai sekali, vertex kembarnya disatukan, lalu dipakai ulang selama isi
+// display list dan larik sumbernya sama. Isi diperiksa per blok 512 byte; hasil periksa berlaku sampai game
+// menyatakan data vertex berubah (perintah 0x48) atau frame selesai.
+struct Rentang { const uint8_t *p; uint32_t len; uint64_t sidik; };
+struct Simpanan {
+    uint32_t len = 0, nvertex = 0, dipakai = 0, tunda = 0, meleset = 0;
+    uint64_t draws = 0, asal = 0;
+    std::vector<Rentang> rentang;
+    std::vector<uint8_t> vertex;
+    std::vector<uint16_t> indeks;
+};
+std::unordered_map<uint64_t, Simpanan> g_simpanan;
+size_t g_simpanan_byte;
+uint32_t g_masa = 1;               // naik saat hasil periksa blok harus diulang
+
+uint64_t sidik_blok(const uint8_t *p) {
+    static struct { const uint8_t *p; uint32_t masa; uint64_t v; } memo[8192];
+    auto &m = memo[(uintptr_t(p) >> 9) * 0x9E3779B1u >> 7 & 8191];
+    if (m.p == p && m.masa == g_masa) return m.v;
+    m.p = p; m.masa = g_masa;
+    return m.v = hash_bytes(0xCBF29CE484222325ull, p, 512);
+}
+uint64_t sidik_rentang(const uint8_t *p, uint32_t len) {   // blok rata 512; RAM game selalu kelipatan 512
+    const uint8_t *a = reinterpret_cast<const uint8_t *>(uintptr_t(p) & ~uintptr_t(511)), *z = p + len;
+    uint64_t h = 0;
+    for (; a < z; a += 512) { h = (h ^ sidik_blok(a)) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    return h;
+}
+bool urai_simpanan(Simpanan &s, const uint8_t *p, size_t len, uint32_t f, const Plan &pl, uint32_t vsize) {
+    static std::vector<uint8_t> unik;
+    static std::vector<int32_t> meja;
+    static std::vector<uint16_t> peta;
+    size_t at = 0, akhir = 0, total = 0;
+    s.draws = s.asal = 0;
+    while (at < len) {
+        if (!p[at]) { at++; continue; }
+        if (p[at] < 0x80 || p[at] >= 0xA8 || (p[at] & 7u) != f || at + 3 > len) break;
+        const uint32_t count = be16(p + at + 1);
+        if (at + 3 + size_t(count) * vsize > len) break;
+        at += 3 + size_t(count) * vsize;
+        akhir = at;
+        total += count;
+        s.draws++;
+    }
+    s.len = uint32_t(akhir);
+    s.asal = total;
+    if (total < 24 || total > 200000 || !vsize) return false;
+    size_t besar = 64;
+    while (besar < total * 2) besar *= 2;
+    meja.assign(besar, -1);
+    unik.clear();
+    s.indeks.clear();
+    uint32_t n = 0;
+    for (at = 0; at < akhir;) {
+        if (!p[at]) { at++; continue; }
+        const uint32_t prim = p[at] >> 3 & 7, count = be16(p + at + 1);
+        const uint8_t *v = p + at + 3;
+        peta.resize(count);
+        for (uint32_t i = 0; i < count; i++, v += vsize) {
+            uint64_t h = hash_bytes(0x9E3779B97F4A7C15ull, v, vsize);
+            size_t k = (h ^ h >> 32) & (besar - 1);
+            while (meja[k] >= 0 && memcmp(unik.data() + size_t(meja[k]) * vsize, v, vsize)) k = (k + 1) & (besar - 1);
+            if (meja[k] < 0) { if (n >= 65535) return false; meja[k] = int32_t(n++); unik.insert(unik.end(), v, v + vsize); }
+            peta[i] = uint16_t(meja[k]);
+        }
+        const size_t awal = s.indeks.size();
+        s.indeks.resize(awal + jumlah_indeks(prim, count));
+        tulis_indeks(s.indeks.data() + awal, prim, count, [&](uint32_t i) { return peta[i]; });
+        at += 3 + size_t(count) * vsize;
+    }
+    // rentang larik yang dibaca
+    s.rentang.clear();
+    s.rentang.push_back({p, s.len, 0});
+    bool sah = true;
+    auto larik = [&](const Attr &x) {
+        if (x.mode < 2) return;
+        uint32_t lo = ~0u, hi = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            const uint8_t *q = unik.data() + size_t(i) * vsize + x.at;
+            const uint32_t k = x.mode == 3 ? be16(q) : *q;
+            lo = std::min(lo, k); hi = std::max(hi, k);
+        }
+        if (uint64_t(hi) * x.stride + x.size > x.limit) { sah = false; return; }
+        s.rentang.push_back({x.base + size_t(lo) * x.stride, (hi - lo) * x.stride + x.size, 0});
+    };
+    larik(pl.pos); larik(pl.nrm); larik(pl.col[0]); larik(pl.col[1]);
+    for (const Attr &x : pl.uv) larik(x);
+    if (!sah) return false;
+    for (Rentang &x : s.rentang) x.sidik = sidik_rentang(x.p, x.len);
+    s.nvertex = n;
+    s.vertex.resize(size_t(n) * pl.stride);
+    tulis_vertex_ke(pl, unik.data(), n, vsize, s.vertex.data());
+    return true;
+}
+// Gambar deretan primitif di `p`; hasil = byte yang sudah dikerjakan, 0 = kerjakan lewat jalur biasa.
+size_t deret(const uint8_t *p, size_t len) {
+    const uint32_t f = p[0] & 7;
+    if (p[0] >= 0xA8 || (bpreg[0] >> 14 & 3) == 3) return 0;
+    const Plan &pl = plan_vertex(f);
+    uint64_t kunci = (uint64_t(uintptr_t(p)) * 0x9E3779B97F4A7C15ull) ^ pl.sidik ^ uint64_t(len) << 40;
+    if (pl.nmtx) kunci ^= (uint64_t(xf[0x1019]) << 32 | xf[0x1018]) * 0xD6E8FEB86659FD93ull;
+    Simpanan &s = g_simpanan[kunci];
+    s.dipakai = frame_no;
+    if (s.tunda > frame_no) return 0;
+    bool ada = s.nvertex != 0;
+    for (size_t i = 0; ada && i < s.rentang.size(); i++) ada = sidik_rentang(s.rentang[i].p, s.rentang[i].len) == s.rentang[i].sidik;
+    if (!ada) {
+        // yang isinya berubah terus (dianimasikan CPU) tidak disimpan dulu
+        if (s.nvertex && ++s.meleset >= 3) { s.tunda = frame_no + 120; s.meleset = 0; s.nvertex = 0; return 0; }
+        g_simpanan_byte -= s.vertex.capacity();
+        const bool jadi = urai_simpanan(s, p, len, f, pl, vertex_size_cepat(f));
+        g_simpanan_byte += s.vertex.capacity();
+        if (!jadi) { s.nvertex = 0; s.tunda = frame_no + 600; return 0; }
+    } else if (s.meleset && frame_no % 64 == 0) s.meleset = 0;
+    st.draws += s.draws;
+    st.vertices += s.asal;
+    siap_gambar(0, s.nvertex, pl);
+    const uint32_t dasar = g_nvertex;
+    const size_t av = g_build.vertex.size(), ai = g_build.indeks.size(), n = s.indeks.size();
+    g_build.vertex.resize(av + s.vertex.size());
+    memcpy(g_build.vertex.data() + av, s.vertex.data(), s.vertex.size());
+    g_build.indeks.resize(ai + n);
+    uint16_t *o = g_build.indeks.data() + ai;
+    const uint16_t *q = s.indeks.data();
+    for (size_t i = 0; i < n; i++) o[i] = uint16_t(q[i] + dasar);
+    g_nvertex += s.nvertex;
+    g_build.perintah.back().jumlah += uint32_t(n);
+    return s.len;
+}
+void simpanan_rapikan() {
+    if (frame_no % 64 && g_simpanan_byte < (48u << 20)) return;
+    const uint32_t batas = g_simpanan_byte < (48u << 20) ? 300 : 2;
+    for (auto it = g_simpanan.begin(); it != g_simpanan.end();) {
+        if (frame_no - it->second.dipakai > batas) { g_simpanan_byte -= it->second.vertex.capacity(); it = g_simpanan.erase(it); }
+        else ++it;
+    }
 }
 
 // ---------------- salinan EFB dan akhir frame ----------------
@@ -411,16 +568,11 @@ void daerah(int16_t *a) {
     a[2] = int16_t((bpreg[0x4A] & 0x3FF) + 1); a[3] = int16_t((bpreg[0x4A] >> 10 & 0x3FF) + 1);
 }
 void terbitkan() {
-    static uint64_t lalu;
-    const uint64_t kini = host_us();
-    if (lalu) {
-        const uint64_t j = std::min<uint64_t>(kini - lalu, 100000);
-        g_jarak_us = uint32_t((uint64_t(g_jarak_us) * 7 + j) / 8);
-    }
-    lalu = kini;
     pthread_mutex_lock(&front_lock);
     // semua frame ditampilkan: salinan EFB frame ini bisa dipakai frame berikutnya
+    const uint64_t t0 = host_us();
     while (g_has_ready) pthread_cond_wait(&front_cond, &front_lock);
+    g_tunggu_layar += host_us() - t0;
     std::swap(g_ready, g_build);
     g_has_ready = true;
     pthread_mutex_unlock(&front_lock);
@@ -428,7 +580,9 @@ void terbitkan() {
     g_xf_lalu = g_tev_lalu = {};
     putus();
     frame_no++;
+    g_masa++;
     tex_rapikan();
+    simpanan_rapikan();
     ubah_xf = ubah_bp = true;
 }
 void salin_efb(uint32_t data) {

@@ -7,7 +7,7 @@ on:
       detik: { description: "lama simulasi (detik)", default: "300" }
       tombol: { description: "skrip tombol, dipisah titik koma (perintahnya di sim/host.cpp)", default: "" }
       tombol2: { description: "jalankan lagi dengan save yang sama", default: "" }
-      config: { description: "isi config.toml, dipisah titik koma", default: "" }
+      config: { description: "isi config.ini, dipisah titik koma", default: "" }
 permissions:
   contents: read
 jobs:
@@ -94,7 +94,7 @@ jobs:
         run: |
           export SIM_DIR=$RUNNER_TEMP/sd VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           mkdir -p "$SIM_DIR/game"; python3 mine/tools/susun_uji.py uji "$SIM_DIR/game"
-          [ -z "$CONFIG" ] || tr ';' '\n' <<< "$CONFIG" > "$SIM_DIR/config.toml"
+          [ -z "$CONFIG" ] || tr ';' '\n' <<< "$CONFIG" > "$SIM_DIR/config.ini"
           jalan() {
             tr ';' '\n' <<< "$1" > "$SIM_DIR/skrip.txt"
             timeout -s KILL $((DETIK + 60)) "$RUNNER_TEMP/out/sim" "$RUNNER_TEMP/out/romfs/main.dol" "$DETIK" "$SIM_DIR/game/sys/fst.bin" "$SIM_DIR/game/files" "$SIM_DIR/skrip.txt" || echo "kode keluar $?"
@@ -102,5 +102,6 @@ jobs:
           jalan "$TOMBOL" > sim.log 2>&1
           if [ -n "$TOMBOL2" ]; then echo "=== JALAN 2" >> sim.log; jalan "$TOMBOL2" >> sim.log 2>&1; fi
           head -c 400000 sim.log; echo; echo "=== akhir"; tail -c 30000 sim.log
-          cat "$SIM_DIR/config.toml"; find "$SIM_DIR/save" -type f -printf '%s %P\n'
+          echo "=== daftar shader"; { gzip -9c "$SIM_DIR/shaders/daftar.bin" | base64 -w 0; } || true; echo; echo "=== selesai"
+          cat "$SIM_DIR/config.ini"; find "$SIM_DIR/save" -type f -printf '%s %P\n'
           python3 mine/tools/gambar_log.py 854 $(ls -tr "$SIM_DIR"/[0-9t]*.ppm 2>/dev/null) || true

@@ -1,4 +1,4 @@
-// Cheat dari config.toml. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
+// Cheat dari config.ini. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
 // MI_calTensionGauge, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout.
 //   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
 // Disertakan dari guest.cpp.

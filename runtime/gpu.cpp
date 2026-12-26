@@ -2,12 +2,16 @@
 // lalu gambar layar (XFB) dibentangkan ke layar Switch.
 #include "gpu.h"
 #include "host.h"
+#include "shader_gx.h"
 #include "shaders.h"
 #include <algorithm>
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <sys/stat.h>
 
 #define FUNCS(X) \
     X(vkCreateImage) X(vkDestroyImage) X(vkGetImageMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory) \
@@ -18,7 +22,8 @@
     X(vkCmdCopyBufferToImage) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) \
     X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdDraw) X(vkCmdDrawIndexed) \
     X(vkCmdBlitImage) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkCmdClearAttachments) X(vkCmdPushConstants) \
-    X(vkCreatePipelineCache) X(vkGetPipelineCacheData)
+    X(vkCreatePipelineCache) X(vkGetPipelineCacheData) X(vkDestroyShaderModule) \
+    X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
 
 namespace {
 #define DECL(n) PFN_##n n##_;
@@ -28,13 +33,12 @@ GpuDevice gd;
 VkPhysicalDeviceMemoryProperties mem_props;
 bool ready;
 int skala = 2;
-std::string cache_path;
+std::string folder;                         // berkas shader; kosong = tidak disimpan
 
 struct Image { VkImage image; VkDeviceMemory mem; VkImageView view; };
 struct Buffer { VkBuffer buf; VkDeviceMemory mem; uint8_t *map; VkDeviceSize size; };
 struct Tex { Image img; uint64_t used; };
 struct Salinan { Image img; VkFramebuffer fb; int w, h; uint64_t used; };
-struct Pipa { VkPipeline p; };
 struct UrutPipa { bool operator()(const GxPipe &a, const GxPipe &b) const { return memcmp(&a, &b, sizeof a) < 0; } };
 
 Image color, depth;
@@ -42,21 +46,26 @@ VkRenderPass pass_efb, pass_salin, pass_layar;
 VkFramebuffer fb_efb;
 VkDescriptorSetLayout set_ubo, set_tex, set_salin;
 VkPipelineLayout layout, layout_salin;
-VkShaderModule sh_vert, sh_frag, sh_svert, sh_sfrag;
+VkShaderModule sh_svert, sh_sfrag;
 VkPipeline pipa_salin, pipa_layar;
 VkPipelineCache cache;
 VkDescriptorPool pool[GPU_SLOTS];
 std::map<uint32_t, VkSampler> samplers;
 std::map<GxPipe, VkPipeline, UrutPipa> pipelines;
+std::vector<GxPipe> daftar;                 // susunan yang pernah dipakai, disimpan agar disiapkan di awal sesi berikutnya
+std::mutex kunci_pipa;                      // pipelines dan daftar: dipakai thread tampilan dan thread penyiap shader
+std::atomic<bool> berubah;
+VkQueryPool waktu;                          // lama kerja GPU per frame
+float ns_per_tik;
+bool waktu_ada[GPU_SLOTS];
 std::map<uint64_t, Tex> textures;           // id 0 = putih 1x1 (tanpa tekstur)
 std::map<uint32_t, Salinan> salinan;
 Salinan layar{};                            // XFB terakhir
 struct Sampah { Image img; VkFramebuffer fb; uint64_t sejak; };
 std::vector<Sampah> sampah;                 // dibuang setelah GPU pasti selesai memakainya
 struct Slot { Buffer vertex, indeks, reg, staging; } slots[GPU_SLOTS];
-Buffer nol;                                 // atribut vertex yang tidak ada
 uint64_t tick;
-bool efb_siap, have_image, cache_berubah;
+bool efb_siap, have_image;
 
 #define OK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { host_log("[gpu] gagal %d di baris %d", (int)r_, __LINE__); return false; } } while (0)
 
@@ -192,39 +201,31 @@ struct Dasar {
     }
 };
 
-VkPipeline pipeline(const GxPipe &k) {
-    const auto it = pipelines.find(k);
-    if (it != pipelines.end()) return it->second;
-    uint64_t sidik = 0xCBF29CE484222325ull;
-    for (size_t i = 0; i < sizeof k / 4; i++) sidik = (sidik ^ reinterpret_cast<const uint32_t *>(&k)[i]) * 0x100000001B3ull;
-    char nama[24];
-    snprintf(nama, sizeof nama, "%016llx", (unsigned long long)sidik);
-    if (gd.terblokir && gd.terblokir(nama)) {
-        host_log("[gpu] pipeline %s dilewati: pernah mematikan driver", nama);
-        return pipelines[k] = VK_NULL_HANDLE;
-    }
-    Dasar d(sh_vert, sh_frag, layout, pass_efb);
-    VkSpecializationMapEntry entri[GX_SPEK];
-    for (uint32_t i = 0; i < GX_SPEK; i++) entri[i] = {i < GX_SPEK_VERT ? i : i - GX_SPEK_VERT + 32, i * 4, 4};
-    const VkSpecializationInfo khusus[2] = {{GX_SPEK_VERT, entri, GX_SPEK * 4, k.spek}, {GX_SPEK_FRAG, entri + GX_SPEK_VERT, GX_SPEK * 4, k.spek}};
-    d.st[0].pSpecializationInfo = &khusus[0];
-    d.st[1].pSpecializationInfo = &khusus[1];
-    // atribut yang tidak dikirim game dibaca dari penampung nol (stride 0)
-    const VkVertexInputBindingDescription bind[2] = {{0, k.stride, VK_VERTEX_INPUT_RATE_VERTEX}, {1, 0, VK_VERTEX_INPUT_RATE_VERTEX}};
+VkShaderModule modul(const std::vector<uint32_t> &kode) {
+    VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    si.codeSize = kode.size() * 4; si.pCode = kode.data();
+    VkShaderModule m = VK_NULL_HANDLE;
+    return vkCreateShaderModule_(gd.device, &si, nullptr, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+}
+VkPipeline buat_pipeline(const GxPipe &k) {
+    const uint64_t t0 = host_us();
+    const VkShaderModule sv = modul(shader_vertex(k)), sf = modul(shader_fragment(k));
+    Dasar d(sv, sf, layout, pass_efb);
+    const VkVertexInputBindingDescription bind{0, k.stride, VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription attr[15];
     uint32_t n = 0, at = 0;
-    auto tambah = [&](bool ada, VkFormat f, uint32_t size) {
-        attr[n] = {n, ada ? 0u : 1u, f, ada ? at : 0u};
-        n++;
-        if (ada) at += size;
+    auto tambah = [&](bool ada, uint32_t lokasi, VkFormat f, uint32_t size) {
+        if (!ada) return;
+        attr[n++] = {lokasi, 0, f, at};
+        at += size;
     };
-    tambah(true, VK_FORMAT_R32G32B32_SFLOAT, 12);
-    tambah(k.vfmt & 1, VK_FORMAT_R32G32B32_SFLOAT, 12);
-    tambah(k.vfmt & 2, VK_FORMAT_R8G8B8A8_UNORM, 4);
-    tambah(k.vfmt & 4, VK_FORMAT_R8G8B8A8_UNORM, 4);
-    for (int i = 0; i < 3; i++) tambah(k.vfmt & 8, VK_FORMAT_R8G8B8A8_UINT, 4);
-    for (uint32_t i = 0; i < 8; i++) tambah(i < k.vfmt >> 4, VK_FORMAT_R32G32_SFLOAT, 8);
-    d.vi.vertexBindingDescriptionCount = 2; d.vi.pVertexBindingDescriptions = bind;
+    tambah(true, 0, VK_FORMAT_R32G32B32_SFLOAT, 12);
+    tambah(k.vfmt & 1, 1, VK_FORMAT_R32G32B32_SFLOAT, 12);
+    tambah(k.vfmt & 2, 2, VK_FORMAT_R8G8B8A8_UNORM, 4);
+    tambah(k.vfmt & 4, 3, VK_FORMAT_R8G8B8A8_UNORM, 4);
+    for (uint32_t i = 0; i < 3; i++) tambah(k.vfmt & 8, 4 + i, VK_FORMAT_R8G8B8A8_UINT, 4);
+    for (uint32_t i = 0; i < 8; i++) tambah(i < k.vfmt >> 4, 7 + i, VK_FORMAT_R32G32_SFLOAT, 8);
+    d.vi.vertexBindingDescriptionCount = 1; d.vi.pVertexBindingDescriptions = &bind;
     d.vi.vertexAttributeDescriptionCount = n; d.vi.pVertexAttributeDescriptions = attr;
     d.ia.topology = (k.bentuk & 3) == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : (k.bentuk & 3) == 2 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     d.rs.cullMode = (k.bentuk >> 4 & 1 ? VK_CULL_MODE_BACK_BIT : 0) | (k.bentuk >> 5 & 1 ? VK_CULL_MODE_FRONT_BIT : 0);   // register GX: 1 belakang, 2 depan
@@ -241,19 +242,34 @@ VkPipeline pipeline(const GxPipe &k) {
     d.ba.blendEnable = k.campur & 1;
     d.ba.srcColorBlendFactor = d.ba.srcAlphaBlendFactor = sub ? VK_BLEND_FACTOR_ONE : src_f[(k.campur >> 1) & 7];
     d.ba.dstColorBlendFactor = d.ba.dstAlphaBlendFactor = sub ? VK_BLEND_FACTOR_ONE : dst_f[(k.campur >> 4) & 7];
+    if (k.campur >> 10 & 1) {      // alfa asli ada di keluaran kedua; yang disimpan alfa keluaran pertama
+        auto kedua = [](VkBlendFactor &f) {
+            if (f == VK_BLEND_FACTOR_SRC_ALPHA) f = VK_BLEND_FACTOR_SRC1_ALPHA;
+            else if (f == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA) f = VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+        };
+        kedua(d.ba.srcColorBlendFactor); kedua(d.ba.dstColorBlendFactor);
+        d.ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        d.ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    }
     d.ba.colorBlendOp = d.ba.alphaBlendOp = sub ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
     d.ba.colorWriteMask = (k.campur >> 8 & 1 ? 7 : 0) | (k.campur >> 9 & 1 ? 8 : 0);
     VkPipeline p = VK_NULL_HANDLE;
-    const uint64_t t0 = host_us();
-    if (gd.mulai) gd.mulai(nama);
-    const VkResult r = vkCreateGraphicsPipelines_(gd.device, cache, 1, &d.pi, nullptr, &p);
-    if (gd.selesai) gd.selesai();
+    VkResult r = VK_ERROR_UNKNOWN;
+    if (sv && sf) r = vkCreateGraphicsPipelines_(gd.device, cache, 1, &d.pi, nullptr, &p);
+    if (sv) vkDestroyShaderModule_(gd.device, sv, nullptr);
+    if (sf) vkDestroyShaderModule_(gd.device, sf, nullptr);
     const uint64_t lama = host_us() - t0;
-    if (lama > 20000 || r != VK_SUCCESS)
-        host_log("[gpu] pipeline %s: %u tahap TEV, %llu ms, hasil %d", nama, k.spek[GX_SPEK_VERT], (unsigned long long)(lama / 1000), (int)r);
-    if (r != VK_SUCCESS) p = VK_NULL_HANDLE;
-    cache_berubah = true;
-    return pipelines[k] = p;
+    if (lama > 30000 || r != VK_SUCCESS)
+        host_log("[gpu] pipeline: %u tahap TEV, %llu ms, hasil %d", k.spek[GX_SPEK_VERT], (unsigned long long)(lama / 1000), (int)r);
+    return r == VK_SUCCESS ? p : VK_NULL_HANDLE;
+}
+VkPipeline pipeline(const GxPipe &k) {
+    std::lock_guard<std::mutex> l(kunci_pipa);
+    const auto it = pipelines.find(k);
+    if (it != pipelines.end()) return it->second;
+    daftar.push_back(k);
+    berubah = true;
+    return pipelines[k] = buat_pipeline(k);
 }
 VkSampler sampler(uint32_t key) {
     VkSampler &s = samplers[key];
@@ -398,7 +414,7 @@ bool draw(VkCommandBuffer cmd, unsigned slot, const GxFrame &f) {
     VkDescriptorSet ubo = VK_NULL_HANDLE;
     if (!f.reg.empty()) {
         if (!(ubo = set_baru(slot, set_ubo))) return false;
-        const VkDescriptorBufferInfo bi[2] = {{sl.reg.buf, 0, 3344}, {sl.reg.buf, 0, 400}};
+        const VkDescriptorBufferInfo bi[2] = {{sl.reg.buf, 0, sizeof(BlokXf)}, {sl.reg.buf, 0, sizeof(BlokTev)}};
         VkWriteDescriptorSet w[2]{};
         for (int i = 0; i < 2; i++) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -486,9 +502,8 @@ bool draw(VkCommandBuffer cmd, unsigned slot, const GxFrame &f) {
             const VkRect2D s{{p.gunting[0] * skala, p.gunting[1] * skala}, {uint32_t(p.gunting[2] * skala), uint32_t(p.gunting[3] * skala)}};
             vkCmdSetScissor_(cmd, 0, 1, &s);
         }
-        const VkBuffer vb[2] = {sl.vertex.buf, nol.buf};
-        const VkDeviceSize vo[2] = {p.vertex, 0};
-        vkCmdBindVertexBuffers_(cmd, 0, 2, vb, vo);
+        const VkDeviceSize vo = p.vertex;
+        vkCmdBindVertexBuffers_(cmd, 0, 1, &sl.vertex.buf, &vo);
         vkCmdDrawIndexed_(cmd, p.jumlah, 1, p.indeks, 0, 0);
         lalu = &p;
     }
@@ -501,10 +516,10 @@ bool draw(VkCommandBuffer cmd, unsigned slot, const GxFrame &f) {
 }
 }  // namespace
 
-bool gpu_init(const GpuDevice &d, int n, const char *berkas_cache) {
+bool gpu_init(const GpuDevice &d, int n, const char *folder_shader) {
     gd = d;
     skala = n < 1 ? 1 : n > 3 ? 3 : n;
-    cache_path = berkas_cache ? berkas_cache : "";
+    folder = folder_shader ? folder_shader : "";
     bool ok = true;
 #define LOAD(fn) if (!(fn##_ = reinterpret_cast<PFN_##fn>(d.gdpa(d.device, #fn)))) { host_log("[gpu] tidak ada %s", #fn); ok = false; }
     FUNCS(LOAD)
@@ -541,15 +556,14 @@ bool gpu_init(const GpuDevice &d, int n, const char *berkas_cache) {
     pl.setLayoutCount = 1; pl.pSetLayouts = &set_salin; pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &pr;
     OK(vkCreatePipelineLayout_(d.device, &pl, nullptr, &layout_salin));
 
-    const struct { const uint32_t *c; size_t n; VkShaderModule *o; } mod[4] = {{k_gx_vert, sizeof k_gx_vert, &sh_vert}, {k_gx_frag, sizeof k_gx_frag, &sh_frag},
-                                                                              {k_salin_vert, sizeof k_salin_vert, &sh_svert}, {k_salin_frag, sizeof k_salin_frag, &sh_sfrag}};
+    const struct { const uint32_t *c; size_t n; VkShaderModule *o; } mod[2] = {{k_salin_vert, sizeof k_salin_vert, &sh_svert}, {k_salin_frag, sizeof k_salin_frag, &sh_sfrag}};
     for (const auto &m : mod) {
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize = m.n; si.pCode = m.c;
         OK(vkCreateShaderModule_(d.device, &si, nullptr, m.o));
     }
     std::vector<uint8_t> lama;
-    if (FILE *f = cache_path.empty() ? nullptr : fopen(cache_path.c_str(), "rb")) {
+    if (FILE *f = folder.empty() ? nullptr : fopen((folder + "/pipeline.bin").c_str(), "rb")) {
         uint8_t b[65536];
         for (size_t k; (k = fread(b, 1, sizeof b, f)) > 0;) lama.insert(lama.end(), b, b + k);
         fclose(f);
@@ -568,45 +582,107 @@ bool gpu_init(const GpuDevice &d, int n, const char *berkas_cache) {
     VkDescriptorPoolCreateInfo pc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pc.maxSets = 4200; pc.poolSizeCount = 2; pc.pPoolSizes = ps;
     for (VkDescriptorPool &p : pool) OK(vkCreateDescriptorPool_(d.device, &pc, nullptr, &p));
-    if (!grow(nol, 256, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return false;
-    memset(nol.map, 0, 256);
+    VkPhysicalDeviceProperties sifat;
+    reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(d.gipa(d.instance, "vkGetPhysicalDeviceProperties"))(d.physical, &sifat);
+    ns_per_tik = sifat.limits.timestampComputeAndGraphics ? sifat.limits.timestampPeriod : 0;
+    VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = 2 * GPU_SLOTS;
+    if (ns_per_tik > 0 && vkCreateQueryPool_(d.device, &qi, nullptr, &waktu) != VK_SUCCESS) waktu = VK_NULL_HANDLE;
     host_log("[gpu] EFB %dx%d, cache pipeline %zu byte", W, H, lama.size());
     return ready = true;
 }
 
-void gpu_simpan_cache() {
-    if (!ready || !cache_berubah || cache_path.empty()) return;
-    cache_berubah = false;
-    size_t n = 0;
-    if (vkGetPipelineCacheData_(gd.device, cache, &n, nullptr) != VK_SUCCESS || !n) return;
-    std::vector<uint8_t> b(n);
-    if (vkGetPipelineCacheData_(gd.device, cache, &n, b.data()) != VK_SUCCESS) return;
-    const std::string baru = cache_path + ".baru";
-    if (FILE *f = fopen(baru.c_str(), "wb")) {
-        const bool utuh = fwrite(b.data(), 1, n, f) == n;
+namespace {
+constexpr uint32_t kTanda = 0x31584749;     // "IGX1": ganti bila arti GxPipe berubah
+bool simpan(const char *nama, std::initializer_list<std::pair<const void *, size_t>> isi) {
+    mkdir(folder.c_str(), 0777);
+    const std::string tujuan = folder + "/" + nama, baru = tujuan + ".baru";
+    FILE *f = fopen(baru.c_str(), "wb");
+    if (!f) return false;
+    bool utuh = true;
+    for (const auto &x : isi) utuh = utuh && fwrite(x.first, 1, x.second, f) == x.second;
+    utuh = !fclose(f) && utuh;
+    if (utuh) { remove(tujuan.c_str()); utuh = !rename(baru.c_str(), tujuan.c_str()); }
+    return utuh;
+}
+std::vector<GxPipe> baca_daftar(const std::string &path) {
+    std::vector<GxPipe> v;
+    uint32_t kepala[2] = {};
+    if (FILE *f = fopen(path.c_str(), "rb")) {
+        GxPipe p;
+        if (fread(kepala, 4, 2, f) == 2 && kepala[0] == kTanda && kepala[1] == sizeof(GxPipe))
+            while (v.size() < 4096 && fread(&p, sizeof p, 1, f) == 1) v.push_back(p);
         fclose(f);
-        if (utuh) { remove(cache_path.c_str()); rename(baru.c_str(), cache_path.c_str()); }
     }
+    return v;
+}
+}  // namespace
+
+void gpu_siapkan_shader(const char *bawaan) {
+    if (!ready) return;
+    std::vector<GxPipe> semua;
+    if (!folder.empty()) semua = baca_daftar(folder + "/daftar.bin");
+    const size_t sendiri = semua.size();
+    if (bawaan) for (const GxPipe &p : baca_daftar(bawaan)) semua.push_back(p);
+    const uint64_t t0 = host_us();
+    unsigned dibuat = 0;
+    for (size_t i = 0; i < semua.size(); i++) {
+        const GxPipe &k = semua[i];
+        {
+            std::lock_guard<std::mutex> l(kunci_pipa);
+            if (pipelines.count(k)) continue;
+        }
+        const VkPipeline p = buat_pipeline(k);          // di luar kunci: thread tampilan tidak ikut menunggu
+        std::lock_guard<std::mutex> l(kunci_pipa);
+        if (!pipelines.emplace(k, p).second) continue;  // keduluan thread tampilan; yang ini dibiarkan
+        daftar.push_back(k);
+        if (i >= sendiri) berubah = true;
+        dibuat++;
+    }
+    host_log("[gpu] %u shader disiapkan di awal dalam %llu ms", dibuat, (unsigned long long)((host_us() - t0) / 1000));
+}
+void gpu_catat_shader(const GxFrame &f) { if (ready) for (const GxPipe &k : f.pipa) pipeline(k); }
+void gpu_simpan_shader() {
+    if (!ready || folder.empty() || !berubah.exchange(false)) return;
+    std::vector<GxPipe> d;
+    {
+        std::lock_guard<std::mutex> l(kunci_pipa);
+        d = daftar;
+    }
+    const uint32_t kepala[2] = {kTanda, sizeof(GxPipe)};
+    bool ok = simpan("daftar.bin", {{kepala, sizeof kepala}, {d.data(), d.size() * sizeof(GxPipe)}});
+    size_t n = 0;
+    std::vector<uint8_t> b;
+    if (vkGetPipelineCacheData_(gd.device, cache, &n, nullptr) == VK_SUCCESS && n > 32) {   // 32 = hanya kepala, driver tidak menyimpan apa pun
+        b.resize(n);
+        if (vkGetPipelineCacheData_(gd.device, cache, &n, b.data()) == VK_SUCCESS) ok = simpan("pipeline.bin", {{b.data(), n}}) && ok;
+    }
+    static bool dicatat;
+    if (!dicatat || !ok) host_log("[gpu] shader disimpan: %zu susunan, cache driver %zu byte, %s", d.size(), n, ok ? "ok" : "GAGAL");
+    dicatat = true;
 }
 
-bool gpu_record(VkCommandBuffer cmd, unsigned slot, VkImage target, VkExtent2D ext, bool lebar, const GxFrame *frame) {
+bool gpu_record(VkCommandBuffer cmd, unsigned slot, VkImage target, VkExtent2D ext, const GxFrame *frame) {
     if (!ready || slot >= GPU_SLOTS) return false;
     tick++;
     kosongkan_sampah();
+    if (waktu) {
+        if (waktu_ada[slot]) {
+            uint64_t t[2];
+            if (vkGetQueryPoolResults_(gd.device, waktu, 2 * slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
+                g_perf[PERF_GPU] += uint64_t(double(t[1] - t[0]) * ns_per_tik / 1000.0);
+        }
+        waktu_ada[slot] = true;
+        vkCmdResetQueryPool_(cmd, waktu, 2 * slot, 2);
+        vkCmdWriteTimestamp_(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, waktu, 2 * slot);
+    }
+    struct Tutup { VkCommandBuffer c; unsigned s; ~Tutup() { if (waktu) vkCmdWriteTimestamp_(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, waktu, 2 * s + 1); } } akhir{cmd, slot};
     if (frame && !draw(cmd, slot, *frame)) return false;
     if (!have_image) return false;
-    const int W = int(ext.width), H = int(ext.height), w = lebar ? W : std::min(W, H * 4 / 3), x = (W - w) / 2;
-    if (w != W) {
-        const VkClearColorValue hitam{{0, 0, 0, 1}};
-        const VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage_(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &hitam, 1, &r);
-        barrier(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    }
     VkImageBlit b{};
     b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.srcOffsets[1] = {layar.w, layar.h, 1};
-    b.dstOffsets[0] = {x, 0, 0};
-    b.dstOffsets[1] = {x + w, H, 1};
+    b.dstOffsets[1] = {int32_t(ext.width), int32_t(ext.height), 1};
     vkCmdBlitImage_(cmd, layar.img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
     return true;
 }

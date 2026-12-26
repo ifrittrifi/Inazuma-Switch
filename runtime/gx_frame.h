@@ -5,6 +5,16 @@
 #include <stdint.h>
 #include <vector>
 
+// vector yang tidak menolkan isi barunya: langsung ditimpa, dan ukurannya bisa jutaan byte tiap frame
+template <class T> struct TanpaNol : std::allocator<T> {
+    template <class U> struct rebind { using other = TanpaNol<U>; };
+    TanpaNol() = default;
+    template <class U> TanpaNol(const TanpaNol<U> &) {}
+    template <class U> void construct(U *) {}
+    template <class U, class... A> void construct(U *p, A &&...a) { ::new ((void *)p) U(std::forward<A>(a)...); }
+};
+template <class T> using Tampung = std::vector<T, TanpaNol<T>>;
+
 struct GxTexture {
     uint64_t id;
     int w, h, tingkat;              // tingkat = jumlah mipmap
@@ -13,14 +23,14 @@ struct GxTexture {
     std::vector<uint8_t> px;        // semua tingkat berurutan
 };
 
-// konstanta spesialisasi shader (nomornya di runtime/shader/gx.vert dan gx.frag)
+// register yang menentukan isi shader (runtime/shader_gx.cpp)
 constexpr int GX_SPEK_VERT = 24, GX_SPEK_FRAG = 87, GX_SPEK = GX_SPEK_VERT + GX_SPEK_FRAG;
 // Semua yang menentukan pipeline. Yang tidak dipakai harus nol agar pipeline yang sama tidak dibuat dua kali.
 struct GxPipe {
-    uint32_t spek[GX_SPEK];         // [0..23] vertex, [24..] fragment (constant_id 32...)
+    uint32_t spek[GX_SPEK];         // [0..23] XF, [24..] TEV (dinomori mulai 32)
     uint32_t vfmt;                  // bit 0 normal, 1 warna 0, 2 warna 1, 3 indeks matriks, 4-7 jumlah uv
     uint32_t stride;
-    uint32_t campur;                // bit 0 aktif, 1-3 sumber, 4-6 tujuan, 7 kurang, 8 tulis warna, 9 tulis alfa
+    uint32_t campur;                // bit 0 aktif, 1-3 sumber, 4-6 tujuan, 7 kurang, 8 tulis warna, 9 tulis alfa, 10 alfa sumber dari keluaran kedua
     uint32_t dalam;                 // bit 0 uji, 1-3 fungsi, 4 tulis
     uint32_t bentuk;                // 0 segitiga, 1 garis, 2 titik; bit 4-5 sisi yang dibuang
     bool operator==(const GxPipe &o) const { return __builtin_memcmp(this, &o, sizeof *this) == 0; }
@@ -45,12 +55,11 @@ struct GxPerintah {
     float kedalaman;
 };
 struct GxFrame {
-    std::vector<uint8_t> vertex, reg;                  // reg: blok UBO, tiap blok rata 256 byte
-    std::vector<uint16_t> indeks;
+    Tampung<uint8_t> vertex, reg;                      // reg: blok UBO, tiap blok rata 256 byte
+    Tampung<uint16_t> indeks;
     std::vector<GxPipe> pipa;
     std::vector<GxPerintah> perintah;
     bool kosong() const { return perintah.empty(); }
     void bersih() { vertex.clear(); reg.clear(); indeks.clear(); pipa.clear(); perintah.clear(); }
 };
 bool gx_take_frame(GxFrame &out);
-uint32_t gx_frame_interval_us();   // jarak rata-rata antar frame game

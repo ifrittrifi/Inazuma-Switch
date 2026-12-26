@@ -10,7 +10,7 @@
 #include <string>
 #include <unistd.h>
 
-static uint8_t ram[0x01800000];
+alignas(4096) static uint8_t ram[0x01800000];
 extern "C" const uint8_t *guest_ptr(uint32_t a, uint32_t n) { a &= 0x1FFFFFFF; return a + uint64_t(n) <= sizeof ram ? ram + a : nullptr; }
 extern "C" void host_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); puts(""); }
 extern "C" void host_guest_halt(void) { exit(1); }
@@ -70,7 +70,7 @@ static void ambil(const std::string &f) {
     gx_draw_done();
     GxFrame fr;
     while (!gx_take_frame(fr)) usleep(500);
-    printf("%s: %s, %zu perintah, %zu pipeline\n", f.c_str(), layar_gambar(&fr, true, f.c_str()) ? "ok" : "GAGAL", fr.perintah.size(), fr.pipa.size());
+    printf("%s: %s, %zu perintah, %zu pipeline\n", f.c_str(), layar_gambar(&fr, f.c_str()) ? "ok" : "GAGAL", fr.perintah.size(), fr.pipa.size());
 }
 
 int main(int argc, char **argv) {
@@ -125,5 +125,47 @@ int main(int argc, char **argv) {
     xf(0x0003, {0}); xf(0x000B, {0});
     tekstur(0, TS, 320, 228, 6); tahap(0, c4(15, 8, 10, 15), a3(7, 7, 7, 5), 0, 0, 0); kotak(400, 290, 220, 150, 0, 0xFFFFFFFF, true);
     hapus_dan_tampil(); ambil(dir + "/2_cahaya.ppm");
+
+    // susunan TEV, cahaya, dan koordinat acak; dipakai membandingkan dua versi perender (ACAK=nomor adegan)
+    const char *acak = getenv("ACAK");
+    uint32_t benih = 12345;
+    auto r = [&](uint32_t n) { benih = benih * 1664525u + 1013904223u; return (benih >> 8) % n; };
+    if (acak) {
+        const int adegan = atoi(acak);
+        benih += adegan * 7919;
+        for (int k = 0; k < 8; k++) tekstur(k, k % 3 == 0 ? T0 : k % 3 == 1 ? T1 : T2, k % 3 ? 8 : 32, k % 3 ? 8 : 32, k % 3 == 0 ? 1 : k % 3 == 1 ? 5 : 14);
+        for (int q = 0; q < 96; q++) {
+            awal(true); vcd(true, true, 1);
+            const uint32_t nt = 1 + r(adegan % 2 ? 6 : 2), nk = 1 + r(2), ntex = 1 + r(3), nind = adegan % 4 == 3 ? 1 : 0;
+            bp(0, ntex | nk << 4 | (nt - 1) << 10 | nind << 16); xf(0x1009, {nk}); xf(0x103F, {ntex});
+            const bool cahaya = r(2);
+            auto kanal = [&] { return cahaya ? 2 | r(2) | r(2) << 6 | r(16) << 2 | r(3) << 7 | (r(3) == 0 ? 3u : r(2) * 2) << 9 : r(2); };
+            xf(0x100E, {kanal(), kanal(), kanal(), kanal()});
+            xf(0x100A, {r(0xFFFFFF) << 8 | r(256), r(0xFFFFFF) << 8 | r(256), r(0xFFFFFF) << 8 | r(256), r(0xFFFFFF) << 8 | r(256)});
+            for (int l = 0; l < 4; l++) xf(uint16_t(0x603 + 16 * l), {r(0xFFFFFF) << 8 | r(256), b(1), b(0.1f), b(0.2f), b(1), b(0.001f), b(0), b(float(r(640))), b(-float(r(456))), b(300), b(0), b(0), b(1)});
+            for (uint32_t k = 0; k < ntex; k++) xf(uint16_t(0x1040 + k), {(r(4) ? 5u : r(2)) << 7 | (r(8) == 0 ? 2u : 0) << 4 | r(2) << 1 | 4});
+            const bool dual = r(4) == 0; xf(0x1012, {dual}); for (int k = 0; k < 3; k++) xf(uint16_t(0x1050 + k), {61u | r(2) << 8});
+            xf(0x05F4, {b(1), 0, 0, 0, 0, b(1), 0, 0, 0, 0, b(1), b(0.5f)});
+            for (int k = 0; k < 4; k++) { bp(0xE0 + 2 * k, r(256) | r(256) << 12); bp(0xE1 + 2 * k, r(256) | r(256) << 12); bp(0xE0 + 2 * k, r(256) | r(256) << 12 | 1 << 23); bp(0xE1 + 2 * k, r(256) | r(256) << 12 | 1 << 23); }
+            for (uint32_t t = 0; t < nt; t++) {
+                const uint32_t akhir_ = t + 1 == nt, out = akhir_ ? 0 : r(4), bias = r(8) == 0 ? 3 : r(3);
+                uint32_t ce = r(16) << 12 | r(16) << 8 | r(16) << 4 | r(16) | bias << 16 | r(2) << 18 | (akhir_ || r(4) ? 1u : 0u) << 19 | r(4) << 20 | out << 22;
+                uint32_t ae = r(4) | r(4) << 2 | r(8) << 13 | r(8) << 10 | r(8) << 7 | r(8) << 4 | (r(8) == 0 ? 3 : r(3)) << 16 | r(2) << 18 | (akhir_ || r(4) ? 1u : 0u) << 19 | r(4) << 20 | out << 22;
+                tahap(int(t), ce, ae, r(4) ? int(r(8)) : -1, int(r(ntex)), int(r(nk)));
+                bp(0x10 + t, nind && r(2) ? r(4) << 2 | r(8) << 4 | 1u << 9 | r(7) << 13 | r(7) << 16 | r(2) << 20 : 0);
+            }
+            for (uint32_t t = 0; t < 8; t++) bp(0xF6 + t, (t & 1 ? 14 : 4) | r(32) << 4 | r(32) << 9 | r(32) << 14 | r(32) << 19);
+            bp(0x27, 1); bp(0x25, 0); bp(0x26, 0); bp(6, 200 | 30 << 11 | 1 << 22); bp(7, 20 | 180 << 11); bp(8, 1 << 22);
+            bp(0x40, 0); bp(0xF3, (r(4) ? 63 : r(64)) << 16 | r(4) << 22 | r(256) << 8 | r(256));
+            const uint32_t campur = r(4);
+            bp(0x43, 1); bp(0x42, r(2) << 8 | r(256));
+            bp(0x41, 0x18 | (campur ? 1u : 0u) | (campur == 1 ? 5u : r(8)) << 5 | (campur == 1 ? 4u : r(8)) << 8);
+            const float x = float(q % 12) * 53, y = float(q / 12) * 57;
+            u8(0x80); u16(4);
+            const float pp[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+            for (auto &v : pp) { f32(x + v[0] * 50); f32(y + v[1] * 54); f32(0); f32(v[0] - .5f); f32(v[1] - .5f); f32(.7f); u32(0x20C040FFu + uint32_t(v[0] * 200) * 0x1000000u + uint32_t(v[1] * 100)); f32(v[0]); f32(v[1]); }
+        }
+        hapus_dan_tampil(true); ambil(dir + "/" + "acak" + acak + ".ppm");
+    }
     fflush(stdout); _exit(0);
 }

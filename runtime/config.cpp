@@ -1,4 +1,4 @@
-// Membaca config.toml. Kunci lama (resolution_multiplier) diganti namanya, yang belum ada ditambahkan.
+// Membaca config.ini. Setelan lama (config.toml) dipindahkan, kunci yang sudah tidak ada dibuang, yang belum ada ditambahkan.
 #include <stdlib.h>
 #include "config.h"
 #include "host.h"
@@ -11,7 +11,6 @@ namespace {
 struct Kunci { const char *bagian, *nama, *bawaan, *keterangan; };
 const Kunci kDaftar[] = {
     {"video", "resolution", "2", "# 1 = asli Wii (paling ringan), 2 = 2x (bawaan), 3 = 3x, 0 = ikut layar (2 handheld, 3 dock)"},
-    {"video", "widescreen", "true", "# true = 16:9, false = 4:3"},
     {"cheat", "regen_lightning_gauge", "false", "# false = mati. Angka = persen dari nilai maksimum yang terisi tiap 1 detik."},
     {"cheat", "regen_fire_gauge", "false", nullptr},
     {"cheat", "regen_tp", "false", nullptr},
@@ -34,9 +33,11 @@ int64_t uang(const std::string &v) {    // selain angka bulat berarti mati
 }
 
 Config muat() {
-    const std::string path = ina_path("config.toml");
+    const std::string path = ina_path("config.ini"), toml = ina_path("config.toml");
     std::vector<std::string> isi;
-    if (FILE *f = fopen(path.c_str(), "r")) {
+    FILE *f = fopen(path.c_str(), "r");
+    const bool pindah = !f && (f = fopen(toml.c_str(), "r"));
+    if (f) {
         char baris[1024];
         while (fgets(baris, sizeof baris, f)) {
             std::string s = baris;
@@ -49,7 +50,7 @@ Config muat() {
     constexpr size_t N = sizeof kDaftar / sizeof *kDaftar;
     std::string nilai[N], bagian, lama;
     bool ada[N] = {}, profil = false;
-    size_t barisLama = 0;
+    size_t barisLama = 0, barisLebar = 0;
     for (size_t i = 0; i < isi.size(); i++) {
         const std::string b = rapi(isi[i].substr(0, isi[i].find('#')));
         if (b.size() > 2 && b.front() == '[' && b.back() == ']') { bagian = rapi(b.substr(1, b.size() - 2)); continue; }
@@ -57,11 +58,18 @@ Config muat() {
         if (eq == std::string::npos) continue;
         const std::string k = rapi(b.substr(0, eq)), v = rapi(b.substr(eq + 1));
         if (bagian == "video" && k == "resolution_multiplier") { barisLama = i + 1; lama = v; }
+        if (bagian == "video" && k == "widescreen") barisLebar = i + 1;
         if (k == "profil") profil = v == "true" || v == "1";
         for (size_t n = 0; n < N; n++)
             if (bagian == kDaftar[n].bagian && k == kDaftar[n].nama) { nilai[n] = v; ada[n] = true; }
     }
-    bool ubah = barisLama != 0;
+    bool ubah = pindah || barisLama || barisLebar;
+    auto buang = [&](size_t baris) {        // beserta keterangan di atasnya
+        const bool ket = baris >= 2 && isi[baris - 2].find("16:9") != std::string::npos;
+        isi.erase(isi.begin() + baris - 1 - ket, isi.begin() + baris);
+        if (barisLama > baris) barisLama -= 1 + ket;
+    };
+    if (barisLebar) buang(barisLebar);
     if (barisLama) {
         if (ada[0]) isi.erase(isi.begin() + barisLama - 1);
         else { isi[barisLama - 1] = "resolution = " + lama; nilai[0] = lama; ada[0] = true; }
@@ -90,19 +98,18 @@ Config muat() {
     if (ubah)
         if (FILE *f = fopen(path.c_str(), "w")) {
             for (const std::string &s : isi) fprintf(f, "%s\n", s.c_str());
-            fclose(f);
+            if (!fclose(f) && pindah) remove(toml.c_str());
         }
     Config c;
     c.resolusi = (int)std::lround(std::clamp(strtod(nilai[0].c_str(), nullptr), 0.0, 3.0));
-    c.lebar = nilai[1] != "false";
-    c.petir = persen(nilai[2]);
-    c.api = persen(nilai[3]);
-    c.tp = persen(nilai[4]);
-    c.karakter = nilai[5] == "true";
-    c.jurus = nilai[6] == "true";
-    c.uang = uang(nilai[7]);
+    c.petir = persen(nilai[1]);
+    c.api = persen(nilai[2]);
+    c.tp = persen(nilai[3]);
+    c.karakter = nilai[4] == "true";
+    c.jurus = nilai[5] == "true";
+    c.uang = uang(nilai[6]);
     c.profil = profil;
-    host_log("[config] resolution=%d widescreen=%d petir=%g api=%g tp=%g karakter=%d jurus=%d uang=%lld", c.resolusi, c.lebar,
+    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d uang=%lld", c.resolusi,
              c.petir, c.api, c.tp, c.karakter, c.jurus, (long long)c.uang);
     return c;
 }

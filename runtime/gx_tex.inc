@@ -135,7 +135,7 @@ uint64_t hash_bytes(uint64_t h, const uint8_t *p, size_t n) {
 }
 
 // Cache: di-decode ulang (dan diunggah ulang ke GPU) hanya bila isi sumbernya berubah.
-struct Cached { uint64_t hash = 0; uint32_t checked = 0; std::shared_ptr<const GxTexture> tex; };
+struct Cached { uint64_t hash = 0, contoh = 0; uint32_t checked = 0, tetap = 0; std::shared_ptr<const GxTexture> tex; };
 std::map<std::pair<uint64_t, uint64_t>, Cached> textures;
 
 // Salinan EFB: gambarnya hanya ada di GPU. Kuncinya alamat; berlaku selama game tidak menulis tekstur lain di sana.
@@ -183,12 +183,20 @@ std::shared_ptr<const GxTexture> texture(uint32_t map) {
     for (int i = 0; i < tingkat; i++) bytes += ukuran_gx(fmt, std::max(1, w >> i), std::max(1, h >> i));
     const uint8_t *src = phys(addr, bytes);
     if (!src) { c.tex.reset(); return nullptr; }
+    // Tekstur yang sudah lama tidak berubah cukup diperiksa seperempatnya; seluruhnya tiap 8 frame.
+    uint64_t contoh = 0xCBF29CE484222325ull;
+    if (!indexed && bytes >= 4096) {
+        for (uint32_t i = 0; i + 64 <= bytes; i += 256) contoh = hash_bytes(contoh, src + i, 64);
+        if (c.tex && c.tetap >= 16 && contoh == c.contoh && ((frame_no + (addr >> 12)) & 7)) return c.tex;
+    }
+    c.contoh = contoh;
     uint64_t hash = hash_bytes(0xCBF29CE484222325ull, src, bytes);
     if (indexed) {
         const uint32_t at = (tl & 0x3FF) * 16, n = fmt == 8 ? 16 : fmt == 9 ? 256 : 16384;
         hash = hash_bytes(hash, reinterpret_cast<const uint8_t *>(tlut + at), 2 * std::min<uint32_t>(n, 1024 * 16 - at));
     }
-    if (c.tex && hash == c.hash) return c.tex;
+    if (c.tex && hash == c.hash) { c.tetap++; return c.tex; }
+    c.tetap = 0;
     c.hash = hash;
     auto t = std::make_shared<GxTexture>();
     t->id = next_id++;

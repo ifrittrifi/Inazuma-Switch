@@ -10,13 +10,12 @@ struct GpuDevice {
     VkDevice device;
     PFN_vkGetInstanceProcAddr gipa;
     PFN_vkGetDeviceProcAddr gdpa;
-    // penjaga kompiler shader (boleh kosong): pipeline yang pernah mematikan driver dilewati
-    int (*terblokir)(const char *kunci);
-    void (*mulai)(const char *kunci);
-    void (*selesai)(void);
 };
-bool gpu_init(const GpuDevice &d, int skala, const char *berkas_cache);
+bool gpu_init(const GpuDevice &d, int skala, const char *folder_shader);
 // Rekam satu frame ke `cmd`; `frame` null = tampilkan ulang gambar terakhir.
 // `target` (layar) harus sudah bertata letak TRANSFER_DST_OPTIMAL. false = belum ada gambar.
-bool gpu_record(VkCommandBuffer cmd, unsigned slot, VkImage target, VkExtent2D ext, bool lebar, const GxFrame *frame);
-void gpu_simpan_cache();
+bool gpu_record(VkCommandBuffer cmd, unsigned slot, VkImage target, VkExtent2D ext, const GxFrame *frame);
+// Dipanggil dari thread sendiri: siapkan shader yang pernah dipakai (daftar bawaan + folder shader), lalu simpan yang baru.
+void gpu_siapkan_shader(const char *bawaan);
+void gpu_simpan_shader();
+void gpu_catat_shader(const GxFrame &f);        // hanya siapkan shadernya, tanpa menggambar (simulasi)

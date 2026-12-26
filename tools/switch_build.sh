@@ -33,7 +33,7 @@ runtime)
     # semuanya jalur panas: akses memori, pencampur suara, matematika paired-single
     echo "clang $(basename "$f")"; $CLANG -O3 -c "$f" -o "$O/$(basename "$f" .cpp).o"
   done
-  for f in "$MINE/runtime/main.cpp" "$MINE/runtime/gx.cpp" "$MINE/runtime/gpu.cpp" "$MINE/runtime/config.cpp" "$MINE/runtime/fiber.cpp" "$MB/src/mesabo2.cpp" "$MB/src/guard.cpp"; do
+  for f in "$MINE/runtime/main.cpp" "$MINE/runtime/gx.cpp" "$MINE/runtime/gpu.cpp" "$MINE/runtime/shader_gx.cpp" "$MINE/runtime/config.cpp" "$MINE/runtime/fiber.cpp" "$MB/src/mesabo2.cpp"; do
     echo "g++ $(basename "$f")"; $GXX $ARCH $HOSTINC -std=gnu++17 -O3 -DVK_NO_PROTOTYPES -DINA_VERSI="$VERSI" -c "$f" -o "$O/$(basename "$f" .cpp).o"
   done
   for f in "$MINE/runtime/emutls.c" "$MB/src/elf_stubs.c"; do
@@ -68,6 +68,7 @@ link)
   $GXX -specs=$DEVKITPRO/libnx/switch.specs $ARCH -pthread -Wl,-z,notext -Wl,-u,vkGetInstanceProcAddr $WRAP \
     "$O"/*.o "$LIB" $CHAIN $CHAIN -lstdc++ -lm -o "$OUT/Inazuma-Switch.elf"
   "$DEVKITPRO/tools/bin/nacptool" --create "Inazuma Eleven GO Strikers 2013" ifrittrifi 0.0.2 "$OUT/Inazuma-Switch.nacp"
+  cp "$MINE/runtime/shader_awal.bin" "$OUT/romfs/"      # shader yang sudah dikenal, disiapkan sejak game dibuka
   "$DEVKITPRO/tools/bin/elf2nro" "$OUT/Inazuma-Switch.elf" "$OUT/Inazuma-Switch.nro" --nacp="$OUT/Inazuma-Switch.nacp" --icon="$MINE/icon.jpg" --romfsdir="$OUT/romfs"
   "$NM" -n -C --defined-only "$OUT/Inazuma-Switch.elf" | gzip > "$OUT/Inazuma-Switch.map.gz"
   ls -lh "$OUT/Inazuma-Switch.nro"

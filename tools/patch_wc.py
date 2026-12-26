@@ -129,4 +129,17 @@ sub(ana, r"(?=    private static bool Equivalent\()", '''    private static Gues
     };
 
 ''')
+# Tabel lompatan (switch): di fungsi panjang alamat tabelnya dimuat ke register tetap (r14-r31) jauh sebelum dipakai,
+# melewati batas pencarian 192 instruksi (make_user_button, gpiProcessSearch). Sesudah batas itu pencarian diteruskan
+# selama register tersebut tidak diisi hal lain, sehingga nilainya tetap pasti.
+jt = Path(sys.argv[1]) / "translator/src/Translator.Core/Disassembly/JumpTableDetector.cs"
+sub(jt, r"(TryResolveLisAddiConstant\(IReadOnlyList(?:.*\n)*?        for \(var i = startIndex - 1; i >= 0) && startIndex - i <= MaxBacktrackInstructions; i--\)",
+    lambda m: m.group(1) + "; i--)")
+sub(jt, r"(                value = unchecked\(\(uint\)\(hi \+ low\)\);\n                return true;\n            \}\n)",
+    lambda m: m.group(1) + """
+            if (startIndex - i > MaxBacktrackInstructions && DefinesGpr(ins, dest.Number))
+            {
+                break;
+            }
+""")
 print("patch_wc: ok")

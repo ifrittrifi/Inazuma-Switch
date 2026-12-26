@@ -15,8 +15,8 @@ namespace GuestFlat { bool g_requiresCheckedAccess = true; }
 namespace RecompMod { std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]{}; }
 
 namespace {
-uint8_t mem1[0x01800000] __attribute__((aligned(64)));
-uint8_t mem2[0x04000000] __attribute__((aligned(64)));
+uint8_t mem1[0x01800000] __attribute__((aligned(4096)));
+uint8_t mem2[0x04000000] __attribute__((aligned(4096)));
 uint8_t lcache[0x4000] __attribute__((aligned(64)));
 uint64_t mmio_reads, mmio_writes, bad;
 uint32_t last_mmio, idle_reads;

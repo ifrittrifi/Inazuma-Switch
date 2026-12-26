@@ -1,8 +1,9 @@
 // Grafis: mengurai aliran perintah GX (FIFO) milik game menjadi daftar perintah per frame (gx_draw.inc, gx_tex.inc),
 // yang digambar GPU lewat gpu.cpp.
 #include "host.h"
-#include "gx_frame.h"
+#include "shader_gx.h"
 #include <map>
+#include <unordered_map>
 #include <algorithm>
 #ifdef __ARM_FEATURE_CRC32
 #include <arm_acle.h>
@@ -89,18 +90,17 @@ size_t run(const uint8_t *p, size_t len);
 // Panjang satu perintah yang sudah lengkap lalu dijalankan; 0 = data belum cukup.
 size_t one(const uint8_t *p, size_t len) {
     uint8_t op = p[0];
-    if (op == 0x00 || op == 0x48) return 1;
+    if (op == 0x00) return 1;
+    if (op == 0x48) { g_masa++; return 1; }     // data vertex di memori berubah
     if (op == 0x08) {
         if (len < 6) return 0;
         uint8_t r = p[1]; uint32_t v = be32(p + 2);
         st.cp_loads++;
-        g_susunan++;   // susunan vertex; indeks matriks (0x30/0x40) juga dikirim lewat XF
-        if (r >= 0xA0 && r < 0xB0) arr_base[r - 0xA0] = v;
-        else if (r >= 0xB0 && r < 0xC0) arr_stride[r - 0xB0] = v & 0xFF;
-        else if (r == 0x50) vcd_lo = v; else if (r == 0x60) vcd_hi = v;
-        else if (r >= 0x70 && r < 0x78) vat_a[r - 0x70] = v;
-        else if (r >= 0x80 && r < 0x88) vat_b[r - 0x80] = v;
-        else if (r >= 0x90 && r < 0x98) vat_c[r - 0x90] = v;
+        // susunan vertex; indeks matriks (0x30/0x40) juga dikirim lewat XF
+        uint32_t *ke = r >= 0xA0 && r < 0xB0 ? &arr_base[r - 0xA0] : r >= 0xB0 && r < 0xC0 ? &arr_stride[r - 0xB0] : r == 0x50 ? &vcd_lo : r == 0x60 ? &vcd_hi
+                     : r >= 0x70 && r < 0x78 ? &vat_a[r - 0x70] : r >= 0x80 && r < 0x88 ? &vat_b[r - 0x80] : r >= 0x90 && r < 0x98 ? &vat_c[r - 0x90] : nullptr;
+        if (r >= 0xB0) v &= 0xFF;
+        if (ke && *ke != v) { *ke = v; g_susunan++; }
         return 6;
     }
     if (op == 0x10) {
@@ -129,6 +129,7 @@ size_t one(const uint8_t *p, size_t len) {
     if (op == 0x61) { if (len < 5) return 0; bp(be32(p + 1)); return 5; }
     if (op >= 0x80 && op < 0xC0) {
         if (len < 3) return 0;
+        if (dl_depth) if (const size_t n = deret(p, len)) return n;
         uint32_t count = be16(p + 1);
         const uint32_t vsize = vertex_size_cepat(op & 7);
         size_t n = 3 + size_t(count) * vsize;
@@ -251,7 +252,7 @@ extern "C" void gx_draw_done(void) {
     g_perf[PERF_GXWAIT] += host_us() - t0;
 }
 extern "C" void gx_get_stats(GxStats *out) { *out = st; }
-uint32_t gx_frame_interval_us() { return g_jarak_us; }
+extern "C" uint64_t gx_tunggu_layar(void) { return g_tunggu_layar; }
 bool gx_take_frame(GxFrame &out) {
     pthread_mutex_lock(&front_lock);
     const bool fresh = g_has_ready;

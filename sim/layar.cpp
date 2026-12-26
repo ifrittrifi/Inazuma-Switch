@@ -4,6 +4,8 @@
 #include "host.h"
 #include <dlfcn.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string>
 
 namespace {
 VkDevice dev;
@@ -36,7 +38,7 @@ bool layar_init(int skala) {
     vkEnumeratePhysicalDevices(inst, &n, &pd);
     if (!pd) { host_log("[layar] tidak ada GPU"); return false; }
     float pr = 1; VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; qi.queueCount = 1; qi.pQueuePriorities = &pr;
-    VkPhysicalDeviceFeatures fitur{}; fitur.textureCompressionBC = VK_TRUE;
+    VkPhysicalDeviceFeatures fitur{}; fitur.textureCompressionBC = fitur.dualSrcBlend = VK_TRUE;
     VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; dc.queueCreateInfoCount = 1; dc.pQueueCreateInfos = &qi; dc.pEnabledFeatures = &fitur;
     CHECK(vkCreateDevice(pd, &dc, nullptr, &dev));
 #define L(n) n##_ = (PFN_##n)vkGetDeviceProcAddr(dev, #n);
@@ -44,7 +46,7 @@ bool layar_init(int skala) {
     L(vkBeginCommandBuffer) L(vkEndCommandBuffer) L(vkQueueSubmit) L(vkQueueWaitIdle) L(vkCmdPipelineBarrier) L(vkCmdCopyImageToBuffer)
     F(vkGetDeviceQueue) F(vkCreateCommandPool) F(vkAllocateCommandBuffers) F(vkCreateImage) F(vkGetImageMemoryRequirements) F(vkAllocateMemory)
     F(vkBindImageMemory) F(vkCreateBuffer) F(vkGetBufferMemoryRequirements) F(vkBindBufferMemory) F(vkMapMemory)
-    if (!gpu_init({inst, pd, dev, gipa, vkGetDeviceProcAddr, nullptr, nullptr, nullptr}, skala, nullptr)) return false;
+    if (!gpu_init({inst, pd, dev, gipa, vkGetDeviceProcAddr}, skala, getenv("SIM_DIR") ? (std::string(getenv("SIM_DIR")) + "/shaders").c_str() : nullptr)) return false;
     VkImageCreateInfo im{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO}; im.imageType = VK_IMAGE_TYPE_2D; im.format = VK_FORMAT_R8G8B8A8_UNORM;
     im.extent = {ext.width, ext.height, 1}; im.mipLevels = 1; im.arrayLayers = 1; im.samples = VK_SAMPLE_COUNT_1_BIT;
     im.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -66,14 +68,14 @@ bool layar_init(int skala) {
     return siap = true;
 }
 
-bool layar_gambar(const GxFrame *fr, bool lebar, const char *simpan) {
+bool layar_gambar(const GxFrame *fr, const char *simpan) {
     if (!siap) return false;
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; vkBeginCommandBuffer_(cmd, &bi);
     VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.image = target;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     b.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
     vkCmdPipelineBarrier_(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    const bool ok = gpu_record(cmd, slot, target, ext, lebar, fr);
+    const bool ok = gpu_record(cmd, slot, target, ext, fr);
     slot = (slot + 1) % GPU_SLOTS;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT; b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;

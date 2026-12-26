@@ -1,7 +1,7 @@
 // Fungsi SDK yang diganti atau dicatat (lewat -Wl,--wrap). Alamat dari tabel simbol InazumaWii.elf.
 #define ASLI(addr) extern "C" void __real_func_##addr(CpuContext *);
 // SCGetAspectRatio: 1 = 16:9, 0 = 4:3
-SKIP(802D91D0, "SCGetAspectRatio", c->gpr[3] = config().lebar ? 1 : 0)
+SKIP(802D91D0, "SCGetAspectRatio", c->gpr[3] = 1)   // selalu 16:9
 TRACE(80287680, "OSInit")
 TRACE(8028D930, "__OSInterruptInit")
 TRACE(80290340, "__OSThreadInit")

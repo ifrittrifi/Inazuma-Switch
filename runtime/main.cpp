@@ -142,6 +142,12 @@ static void guest_thread(void *) { guest_run(); g_halted = 1; }
 
 #include "profil.inc"
 
+// shader disiapkan dan disimpan di sini agar layar tidak ikut menunggu kompilasi atau kartu SD
+static void shader_thread(void *) {
+    gpu_siapkan_shader("romfs:/shader_awal.bin");
+    for (;;) { svcSleepThread(10000000000ull); gpu_simpan_shader(); }
+}
+
 int main(int, char **) {
     g_log = fopen(INA_DIR "/Inazuma-Switch.log", "w");
     if (g_log) setvbuf(g_log, NULL, _IOFBF, 1 << 16);
@@ -152,17 +158,17 @@ int main(int, char **) {
     const int skala = setelan.resolusi ? setelan.resolusi : dock ? 3 : 2;
     cfg.app_name = "Inazuma-Switch";
     cfg.width = dock ? 1920 : 1280; cfg.height = dock ? 1080 : 720;
-    static const VkPhysicalDeviceFeatures fitur = [] { VkPhysicalDeviceFeatures f{}; f.textureCompressionBC = VK_TRUE; return f; }();
+    static const VkPhysicalDeviceFeatures fitur = [] { VkPhysicalDeviceFeatures f{}; f.textureCompressionBC = f.dualSrcBlend = VK_TRUE; return f; }();
     cfg.features = &fitur;
     cfg.fps_counter = 1;
-    mkdir(INA_DIR "/cache", 0777);
-    mesabo2_guard_init(INA_DIR "/cache");
+    // folder versi lama, isinya tidak dipakai lagi
+    for (const char *f : {"/cache/pipeline.bin", "/cache/vk_bad.txt", "/cache/vk_pending.txt"}) remove((std::string(INA_DIR) + f).c_str());
+    rmdir(INA_DIR "/cache");
     MesaBo2Context vk{};
     int err = mesabo2_init(&cfg, &vk);
     host_log("mesabo2_init=%d gpu=%s", err, err ? "-" : vk.gpu_name);
 
-    const bool gpu = !err && gpu_init({vk.instance, vk.physical_device, vk.device, vk.gipa, vk.gdpa,
-                                       mesabo2_guard_blocked, mesabo2_guard_begin, mesabo2_guard_end}, skala, INA_DIR "/cache/pipeline.bin");
+    const bool gpu = !err && gpu_init({vk.instance, vk.physical_device, vk.device, vk.gipa, vk.gdpa}, skala, INA_DIR "/shaders");
     host_log("renderer_gpu=%d format=%d", gpu, err ? 0 : (int)vk.format);
     GxFrame frame;
     uint64_t shown = 0;
@@ -178,7 +184,7 @@ int main(int, char **) {
     if (R_SUCCEEDED(ra)) ra = threadStart(&ta);
     host_log("suara=0x%X", ra);
 
-    // Profil CPU menjeda thread game dan grafis tiap 2 ms, jadi hanya jalan bila diminta (config.toml: profil = 1)
+    // Profil CPU menjeda thread game dan grafis tiap 2 ms, jadi hanya jalan bila diminta (config.ini: profil = 1)
     static Thread tp;
     if (setelan.profil) {
         Result rp = threadCreate(&tp, profil_thread, NULL, NULL, 0x10000, 0x2B, 2);   // di atas pengurai gambar
@@ -196,6 +202,8 @@ int main(int, char **) {
         else host_log("thread guest gagal: 0x%X", rc);
     }
     if (!started) g_halted = 1;
+    static Thread ts;
+    if (gpu && R_SUCCEEDED(threadCreate(&ts, shader_thread, NULL, NULL, 4 << 20, 0x3B, 0))) threadStart(&ts);
 
     u64 tick = 0;
     int quit = 0;
@@ -216,32 +224,29 @@ int main(int, char **) {
         if (g_halted) mesabo2_clear(&vk, &f, 0.5f, 0.0f, 0.0f, 1.0f);
         else {
             // CPU sudah menyiapkan daftar perintah; di sini hanya direkam, pikselnya dikerjakan GPU
-            // Game 30 fps di layar 60 Hz: tiap frame ditahan 2 penyegaran. Tanpa ini selisih waktu kecil
-            // membuatnya tampil 1, 3, 1, 3 kali, terlihat sebagai gerakan patah-patah halus.
+            // Frame baru selalu langsung diambil: menahannya membuat game ikut menunggu dan berjalan setengah kecepatan.
             static uint64_t diambil;
             static unsigned irama[4];   // berapa frame yang tampil 1, 2, 3, atau 4+ penyegaran
-            const bool tahan = gx_frame_interval_us() > 28000 && tick + 1 - diambil < 2;
-            const bool fresh = !tahan && gx_take_frame(frame);
+            const bool fresh = gx_take_frame(frame);
             if (fresh) {
                 const uint64_t lama = tick + 1 - diambil;
                 if (lama >= 1) irama[lama > 4 ? 3 : lama - 1]++;
                 diambil = tick + 1;
             }
             if (tick % 300 == 0 && tick <= 36000) {
-                host_log("[irama] 1x=%u 2x=%u 3x=%u 4x+=%u jarak_game_us=%u", irama[0], irama[1], irama[2], irama[3], (unsigned)gx_frame_interval_us());
+                host_log("[irama] 1x=%u 2x=%u 3x=%u 4x+=%u", irama[0], irama[1], irama[2], irama[3]);
                 irama[0] = irama[1] = irama[2] = irama[3] = 0;
             }
             const uint64_t t0 = host_us();
-            if (!gpu_record(f.cmd, f.frame_slot, f.image, vk.extent, setelan.lebar, fresh ? &frame : nullptr))
+            if (!gpu_record(f.cmd, f.frame_slot, f.image, vk.extent, fresh ? &frame : nullptr))
                 mesabo2_clear(&vk, &f, 0.0f, 0.0f, 0.0f, 1.0f);   // hitam, seperti Wii
             g_perf[PERF_SHOW] += host_us() - t0;
             shown += fresh;
         }
         mesabo2_end_frame(&vk, &f);
-        if (tick % 1800 == 0) gpu_simpan_cache();
     }
     guest_status();
-    gpu_simpan_cache();
+    gpu_simpan_shader();
     if (g_log) fclose(g_log);
     svcExitProcess();   // thread guest tidak bisa dihentikan dengan aman
 }

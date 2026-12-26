@@ -11,6 +11,7 @@
 #include "gx_frame.h"
 #include "host.h"
 #include "layar.h"
+#include "gpu.h"
 #include <execinfo.h>
 #include <initializer_list>
 #include <map>
@@ -219,13 +220,14 @@ int main(int argc, char **argv) {
         }
         if (!gx_take_frame(fr)) { usleep(1000); continue; }
         frame++;
+        if (gambar) { gpu_catat_shader(fr); if (frame % 300 == 0) gpu_simpan_shader(); }
         pthread_mutex_lock(&g_potretLock); const std::string nama = g_potret; pthread_mutex_unlock(&g_potretLock);
         // hanya melukis menjelang potret: 12 frame dulu agar salinan EFB terisi
         if (nama.empty()) { sisa = 0; if (!getenv("SIM_LUKIS")) continue; }
         else if (!sisa) sisa = 13;
         const bool ambil = !nama.empty() && --sisa == 0;
         dilukis++;
-        const bool ok = gambar && layar_gambar(&fr, config().lebar, ambil ? ina_path(nama.c_str()).c_str() : nullptr);
+        const bool ok = gambar && layar_gambar(&fr, ambil ? ina_path(nama.c_str()).c_str() : nullptr);
         if (ambil) {
             size_t n = 0;
             for (const GxPerintah &p : fr.perintah) n += p.jenis == GX_GAMBAR;

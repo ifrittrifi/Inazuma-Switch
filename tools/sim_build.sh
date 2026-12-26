@@ -5,7 +5,7 @@ set -euo pipefail
 O=$OUT/rt
 mkdir -p "$O"
 CXX="clang++ -march=x86-64-v3 -std=gnu++17 -O1 -fno-fast-math -ffp-contract=off -fno-strict-aliasing -w -DVK_NO_PROTOTYPES -I$WC/runtime/include -I$MINE/runtime"
-for f in "$MINE/runtime/guest.cpp" "$MINE/runtime/memory.cpp" "$MINE/runtime/gx.cpp" "$MINE/runtime/config.cpp" "$MINE/runtime/gpu.cpp" "$MINE/runtime/fiber.cpp" "$MINE/sim/host.cpp" "$MINE/sim/layar.cpp" \
+for f in "$MINE/runtime/guest.cpp" "$MINE/runtime/memory.cpp" "$MINE/runtime/gx.cpp" "$MINE/runtime/config.cpp" "$MINE/runtime/gpu.cpp" "$MINE/runtime/shader_gx.cpp" "$MINE/runtime/fiber.cpp" "$MINE/sim/host.cpp" "$MINE/sim/layar.cpp" \
          "$WC/runtime/src/ppc_helpers.cpp" "$WC/runtime/src/ppc_quantized.cpp" "$WC/runtime/src/fpu_helpers.cpp"; do
   echo "clang $(basename "$f")"; $CXX -c "$f" -o "$O/$(basename "$f" .cpp).o"
 done
