@@ -317,7 +317,7 @@ void susun_gunting(int16_t *g) {
 }
 
 GxPerintah g_kini;                 // perintah yang sedang diisi; masih bisa disambung bila keadaannya sama
-bool g_sambung;
+bool g_sambung, g_dobel;            // g_dobel: perintah terakhir berpasangan (warna, lalu alfa tetap)
 uint32_t g_xf_at, g_tev_at, g_nvertex;
 void putus() { g_sambung = false; }
 bool sama_keadaan(const GxPerintah &a, const GxPerintah &b) {
@@ -362,13 +362,24 @@ void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
         bentuk_lalu = bentuk; vfmt_lalu = pl.vfmt; stride_lalu = pl.stride;
         // register berubah tetapi hasilnya sama dengan perintah sebelumnya: tetap disambung
         const bool dobel = alfa_tetap && !spek_f(p, 117);
-        if (!(lanjut && !dobel && sama_keadaan(g_kini, lama))) {
+        if (!(lanjut && dobel == g_dobel && sama_keadaan(g_kini, lama))) {
             g_kini.vertex = uint32_t(g_build.vertex.size());
             g_kini.indeks = uint32_t(g_build.indeks.size());
             g_kini.jumlah = 0;
             g_build.perintah.push_back(g_kini);
             g_nvertex = 0;
-            g_sambung = !dobel;
+            // pasangan tidak bisa disambung bila campurannya membaca alfa yang sudah tersimpan
+            g_sambung = !(dobel && ((p.campur >> 1 & 7) >= 6 || (p.campur >> 4 & 7) >= 6));
+            g_dobel = dobel;
+            if (dobel) {           // campuran memakai alfa asli, tetapi alfa yang disimpan konstanta: gambar dua kali
+                p.campur = 1u << 9;
+                p.dalam &= ~(1u << 4);
+                if (p.dalam & 1) p.dalam = 1 | 3 << 1;     // kedalaman sudah ditulis perintah pertama
+                spek_f(p, 117) = 1;
+                GxPerintah dua = g_kini;
+                dua.pipa = nomor_pipa(p);
+                g_build.perintah.push_back(dua);
+            }
         }
     }
     const uint32_t dasar = g_nvertex;
@@ -389,18 +400,9 @@ void draw(uint8_t op, const uint8_t *data, uint32_t count, uint32_t vsize) {
     case 6: for (uint32_t i = 0; i + 1 < count; i++) { ix.push_back(uint16_t(dasar + i)); ix.push_back(uint16_t(dasar + i + 1)); } break;
     default: for (uint32_t i = 0; i < count; i++) ix.push_back(uint16_t(dasar + i)); break;
     }
-    GxPerintah &d = g_build.perintah.back();
-    d.jumlah += uint32_t(ix.size() - awal);
-    if (!g_sambung) {              // campuran memakai alfa asli, tetapi alfa yang disimpan konstanta: gambar dua kali
-        GxPipe p = g_build.pipa[d.pipa];
-        p.campur = 1u << 9;
-        p.dalam &= ~(1u << 4);
-        if (p.dalam & 1) p.dalam = 1 | 3 << 1;         // kedalaman sudah ditulis perintah pertama
-        spek_f(p, 117) = 1;
-        GxPerintah dua = d;
-        dua.pipa = nomor_pipa(p);
-        g_build.perintah.push_back(dua);
-    }
+    const uint32_t tambah = uint32_t(ix.size() - awal);
+    g_build.perintah.back().jumlah += tambah;
+    if (g_dobel) g_build.perintah[g_build.perintah.size() - 2].jumlah += tambah;
 }
 
 // ---------------- salinan EFB dan akhir frame ----------------
