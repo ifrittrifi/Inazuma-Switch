@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Tahap 3 data simulasi: font kedua dan file menu yang dimuat di luar paket.
 set -eu
-DISC="${DISC:-/storage/emulated/0/Inazuma-Switch/disc}"
+DISC="${DISC:-/storage/emulated/0/Inazuma-Switch/game}"
 OUT="${OUT:-/storage/emulated/0/Download}"
 command -v python >/dev/null || { echo "GAGAL: jalankan dulu: pkg install -y python"; exit 1; }
 [ -f "$DISC/.lengkap" ] || { echo "GAGAL: folder $DISC tidak ada. Jalankan lagi ambil_uji.sh"; exit 1; }

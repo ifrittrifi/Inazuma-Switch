@@ -3,7 +3,7 @@
 set -eu
 D="/storage/emulated/0/download/1DMP/Compressed/Inazuma Eleven GO Strikers 2013 Xtreme [Xtreme Team - ENG 2.0 by Dani11]"
 ISO="${ISO:-$D/Inazuma Eleven GO Strikers 2013 Xtreme [Xtreme Team - ENG 2.0 by Dani11].iso}"
-DISC="${DISC:-/storage/emulated/0/Inazuma-Switch/disc}"
+DISC="${DISC:-/storage/emulated/0/Inazuma-Switch/game}"
 OUT="${OUT:-/storage/emulated/0/Download/uji_1.zip}"
 NOD_URL="${NOD_URL:-https://github.com/encounter/nod/releases/download/v2.0.0-alpha.12/nodtool-linux-aarch64}"
 NOD_SHA="${NOD_SHA:-33e801c0e4aee7e714ad84e89521f50e2f79005571b9d4779b695e44ea21ff99}"

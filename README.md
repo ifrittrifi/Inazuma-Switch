@@ -29,7 +29,7 @@ Setelan di `sdmc:/switch/Inazuma-Switch/config.toml` (dibaca saat game dibuka):
 sdmc:/switch/Inazuma-Switch/
 ├── Inazuma-Switch.nro
 ├── system/          (dari artifact build)
-└── disc/            (sys/ dan files/ hasil ekstrak ISO)
+└── game/            (sys/ dan files/ hasil ekstrak WBFS)
 ```
 
 ## Fakta game

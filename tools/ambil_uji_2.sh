@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # Tahap 2 data simulasi: potongan untuk layar awal, menu dan satu pertandingan.
 set -eu
-DISC="${DISC:-/storage/emulated/0/Inazuma-Switch/disc}"
+DISC="${DISC:-/storage/emulated/0/Inazuma-Switch/game}"
 OUT="${OUT:-/storage/emulated/0/Download}"
 command -v python >/dev/null || { echo "GAGAL: jalankan dulu: pkg install -y python"; exit 1; }
 [ -f "$DISC/.lengkap" ] || { echo "GAGAL: folder $DISC tidak ada. Jalankan lagi ambil_uji.sh"; exit 1; }

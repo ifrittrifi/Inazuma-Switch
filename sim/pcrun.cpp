@@ -662,17 +662,17 @@ static Result H_fsFsOpenFile(FsFileSystem*, const char* path, u32 mode, FsFile* 
     if (trace) Say("buka %s", path);
     return 0;
 }
-// Data uji hanya sebagian (disc/ada.txt): baca di luar rentang itu menghasilkan nol, jadi dilaporkan.
+// Data uji hanya sebagian (game/ada.txt): baca di luar rentang itu menghasilkan nol, jadi dilaporkan.
 static std::map<int, std::string> g_discFd;
 static std::map<std::string, std::vector<std::pair<uint64_t, uint64_t>>> g_ada;
 static pthread_mutex_t g_adaLock = PTHREAD_MUTEX_INITIALIZER;
 static void AdaOpen(int fd, const std::string& host) {
-    const size_t p = host.find("/disc/files/");
+    const size_t p = host.find("/game/files/");
     pthread_mutex_lock(&g_adaLock);
     static bool loaded = false;
     if (p != std::string::npos && !loaded) {
         loaded = true;
-        if (FILE* h = fopen((host.substr(0, p) + "/disc/ada.txt").c_str(), "r")) {
+        if (FILE* h = fopen((host.substr(0, p) + "/game/ada.txt").c_str(), "r")) {
             char line[512];
             while (fgets(line, sizeof line, h)) {
                 char* a = strchr(line, '\t');
@@ -705,7 +705,7 @@ static void AdaRead(int fd, uint64_t at, uint64_t n) {
     }
     pthread_mutex_unlock(&g_adaLock);
 }
-// disc/ganti.txt (tools/susun_uji.py): berkas arsip yang tidak ada di data uji -> berkas sejenis yang ada.
+// game/ganti.txt (tools/susun_uji.py): berkas arsip yang tidak ada di data uji -> berkas sejenis yang ada.
 struct Ganti { uint64_t size, from, fromSize; int index, by; bool said; int64_t kosong; };
 static void Pengganti(int fd, uint64_t at, char* to, uint64_t size) {
     static std::map<std::string, std::map<uint64_t, Ganti>> tabel;
@@ -719,9 +719,9 @@ static void Pengganti(int fd, uint64_t at, char* to, uint64_t size) {
             snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
             if (readlink(link, self, sizeof self - 1) > 0) {
                 const std::string host = self;
-                const size_t p = host.find("/disc/files/");
+                const size_t p = host.find("/game/files/");
                 if (p != std::string::npos)
-                    if (FILE* h = fopen((host.substr(0, p) + "/disc/ganti.txt").c_str(), "r")) {
+                    if (FILE* h = fopen((host.substr(0, p) + "/game/ganti.txt").c_str(), "r")) {
                         char name[128];
                         long long o, z, a, n;
                         int i, j;

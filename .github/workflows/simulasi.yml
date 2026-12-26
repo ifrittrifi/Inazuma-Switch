@@ -28,7 +28,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           python3 tools/ambil_uji.py /opt/sd
-          python3 tools/susun_uji.py uji /opt/sd/switch/Inazuma-Switch/disc
+          python3 tools/susun_uji.py uji /opt/sd/switch/Inazuma-Switch/game
       - name: Simulasi
         shell: bash
         env:
