@@ -82,6 +82,9 @@ void sim_ganti(const char *path, FILE *f, uint64_t at, uint8_t *buf, uint32_t si
             static const uint8_t akhir[4] = {0xFF, 0x7F, 0, 0};
             for (uint64_t k = 0; k < 4; k++) if (o + k >= at && o + k < at + size) buf[o + k - at] = akhir[k];
         } else {
+            static std::map<std::string, bool> sudah;
+            const std::string k = std::string(path) + "@" + std::to_string(o);
+            if (sudah.emplace(k, true).second) host_log("[ganti] %s (%llu byte)", k.c_str(), (unsigned long long)g.size);
             const uint64_t b = std::max(o, at), z = std::min(o + g.fromSize, at + size);
             if (b < z) (void)!pread(fileno(f), buf + (b - at), z - b, off_t(g.from + (b - o)));
         }
@@ -285,19 +288,6 @@ int main(int argc, char **argv) {
             for (const GxPerintah &p : fr.perintah) n += p.jenis == GX_GAMBAR;
             if (getenv("SIM_RINCI")) {
                 rinci(fr, nama);
-                if (nama.find("tanding") != std::string::npos) {   // tiap pipeline digambar sendiri-sendiri
-                    for (size_t k = 0; k < fr.pipa.size() && k < 40; k++) {
-                        GxFrame satu = fr;
-                        satu.perintah.clear();
-                        for (const GxPerintah &p : fr.perintah) if (p.jenis != GX_GAMBAR || p.pipa == k) satu.perintah.push_back(p);
-                        char f[64]; snprintf(f, sizeof f, "pipa/p%02zu.ppm", k);
-                        layar_gambar(&satu, true, ina_path(f).c_str());
-                        const GxPipe &q = fr.pipa[k];
-                        std::string s; char b[24];
-                        for (uint32_t i = 0; i < GX_SPEK; i++) if (q.spek[i]) { snprintf(b, sizeof b, " %u:%X", i < GX_SPEK_VERT ? i : i - GX_SPEK_VERT + 32, q.spek[i]); s += b; }
-                        host_log("[pipa] %zu%s", k, s.c_str());
-                    }
-                }
             }
             host_log("[potret] %s %s: %zu gambar, %zu vertex byte, %zu register byte, %zu pipeline", nama.c_str(), ok ? "ok" : "GAGAL", n, fr.vertex.size(), fr.reg.size(), fr.pipa.size());
             pthread_mutex_lock(&g_potretLock); g_potret.clear(); pthread_mutex_unlock(&g_potretLock);
