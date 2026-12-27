@@ -1,5 +1,5 @@
 // Cheat dari config.ini. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
-// MI_calTensionGauge, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout.
+// MI_calTensionGauge, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
 //   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
 // Disertakan dari guest.cpp.
 namespace {
@@ -153,12 +153,42 @@ bool KarakterSah(uint32_t tabel, uint32_t id) {
            static_cast<int32_t>(rd32(e + 276u)) >= 0;
 }
 
+// Tim: bendera save 49 + nomor tim. Game memasangnya setelah tim itu dikalahkan di Caravan (Task_ChkExhibition), lalu
+// menyalin semua bendera ke satu kata yang dibaca menu pilih tim (MatchSetting_SetSelectTeam, MatchSetting_IsTeamUse).
+// Hanya nomor di daftar tim milik game (parameter + 7696, diakhiri 0) yang dibuka.
+constexpr uint32_t kTimDipakai = 0x807B1980u;
+
+void BukaTim() {
+    const uint32_t param = rd32(kGlobal - 23244u);
+    if (param == 0) {
+        return;
+    }
+    uint32_t bit = 0;
+    int baru = 0;
+    for (uint32_t i = 0; i < 32; ++i) {
+        const uint32_t tim = rd32(param + 7696u + i * 4u);
+        if (tim == 0 || tim >= 32) break;
+        baru += Pasang(49u + tim);
+        bit |= 1u << tim;
+    }
+    const uint32_t kata = rd32(kTimDipakai);
+    if ((kata | bit) != kata) {
+        wr32(kTimDipakai, kata | bit);
+    }
+    if (baru != 0) {
+        host_log("[cheat] %d tim dibuka (0x%08X menjadi 0x%08X)", baru, kata, kata | bit);
+    }
+}
+
 void IsiSave(const Config& s) {
     if (rd32(kSave + 4u) != kUkuranSave) {
         return;
     }
     if (s.uang >= 0) {
         wr32(kSave + 476u, static_cast<uint32_t>(s.uang));  // Savedata_SetInazmaPoint
+    }
+    if (s.tim) {
+        BukaTim();
     }
     const uint32_t tabel = rd32(kGlobal - 23212u);
     for (uint32_t id = 1; s.karakter && tabel != 0 && id < 412; ++id) {
@@ -182,7 +212,7 @@ void cheat_tick() {
     const Config& s = config();
     const uint64_t kini = host_us(), selang = std::min<uint64_t>(kini - terakhir, 250000);
     terakhir = kini;
-    if (s.karakter || s.jurus || s.uang >= 0) {
+    if (s.karakter || s.jurus || s.tim || s.uang >= 0) {
         IsiSave(s);
     }
     if (s.petir <= 0 && s.api <= 0 && s.tp <= 0) {

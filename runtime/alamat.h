@@ -33,6 +33,7 @@ enum : uint32_t {
     kAXOutNewFrame = 0x802A69C0,
     kAXOutAiCallback = 0x802A6C20,
     kAIDCallback = 0x8050DEF8,
+    kVideoFrekuensi = 0x8050E524,   // AudioFrequency milik pemutar video
 
     // game
     kAdegan = 0x8050C42C,           // 2 = menu, 3 = pertandingan

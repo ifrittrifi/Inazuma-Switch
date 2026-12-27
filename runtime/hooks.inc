@@ -92,3 +92,30 @@ static void pesan_game(const char *jenis, uint32_t fmt, uint32_t lr) {
 }
 SKIP(8028A0D0, "OSReport", pesan_game("OSReport", c->gpr[3], c->lr))
 SKIP(8028A150, "OSVReport", pesan_game("OSVReport", c->gpr[3], c->lr))
+SKIP(80286A30, "PPCHalt", (host_log("[galat] PPCHalt"), host_guest_halt()))
+
+// Berkas terkompresi tanpa kepala FC AA 55 A7 membuat game berhenti (shdUnpackGetSize). Catat isi yang diterimanya,
+// berkas jurus yang sedang dipegang (g_pWaza + 6052: 7 cFile, +4 alamat, +8 ukuran) dan isi paket MCB di memori.
+ASLI(80333BB4)
+extern "C" void __wrap_func_80333BB4(CpuContext *c) {
+    const uint32_t a = c->gpr[3];
+    auto kata = [](uint32_t p) { return guest_ptr(p, 4) ? MemoryInline::Read32Slow(p) : 0u; };
+    auto balik = [&](uint32_t p) { return __builtin_bswap32(kata(p)); };
+    if (kata(a) != 0xFCAA55A7u) {
+        host_log("[galat] kepala salah di 0x%08X: %08X %08X %08X %08X lr=0x%08X", a, kata(a), kata(a + 4), kata(a + 8), kata(a + 12), c->lr);
+        const uint32_t waza = kata(0x8050D820u);
+        for (uint32_t i = 0; waza && i < 7; i++)
+            if (const uint32_t f = kata(waza + 6052 + i * 4))
+                host_log("[galat] cFile %u: alamat=0x%08X ukuran=0x%X isi=%08X %08X", i, kata(f + 4), kata(f + 8), kata(kata(f + 4)), kata(kata(f + 4) + 4));
+        host_log("[galat] muat terakhir: arsip=%u ofs=0x%X ukuran=0x%X ke=0x%08X mcb=0x%X id=0x%X", kata(0x8050E430u), kata(0x8050E434u),
+                 kata(0x8050E438u), kata(0x8050E43Cu), kata(0x8050E440u), kata(0x809023A8u + 356));
+        uint32_t p = kata(0x809023A8u + 336);
+        for (int i = 0; i < 48 && guest_ptr(p, 16); i++) {   // {arsip, ofs, ukuran} little-endian lalu isinya
+            const uint32_t arsip = balik(p), ukuran = balik(p + 8);
+            if (arsip == 0x7FFF || ukuran > 0x2000000) break;
+            host_log("[galat] paket: arsip=%u ofs=0x%X ukuran=0x%X isi=%08X", arsip, balik(p + 4), ukuran, kata(p + 12));
+            p += ((ukuran >> 2) + 3) * 4;
+        }
+    }
+    __real_func_80333BB4(c);
+}

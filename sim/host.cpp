@@ -57,7 +57,7 @@ extern "C" void host_audio(const int16_t *lr, int frames) {
 }
 extern "C" int host_audio_level(void) {
     if (!g_audioStart) return 0;
-    const int64_t left = (int64_t)g_audioIn - (int64_t)((host_us() - g_audioStart) * 32 / 1000);
+    const int64_t left = (int64_t)g_audioIn - (int64_t)((host_us() - g_audioStart) / 21333 * 683);   // audout Switch: 1024 sampel 48 kHz sekaligus
     if (left < 0) { g_audioStart = host_us(); g_audioIn = 0; return 0; }
     return (int)left;
 }

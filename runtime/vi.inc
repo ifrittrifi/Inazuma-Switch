@@ -18,7 +18,7 @@ extern "C" void guest_idle_tick(void) {
     uint64_t now = host_us();
     // Retrace hanya bisa diantar saat game menunggu. Yang terlambat diantar tanpa tidur dulu (utang maksimal 4).
     static int ax_budget = 12;   // frame suara yang boleh mendahului retrace yang sudah terlambat
-    const bool need_audio = ax_ready() && host_audio_level() < 3200;
+    const bool need_audio = ax_ready() && !ai_video() && host_audio_level() < 3200;
     if (!next) next = now;
     if (now < next) {
         // suara mengikuti pemutarnya: frame AX dibuat selama cadangan belum 100 ms. Satu panggilan
@@ -39,6 +39,7 @@ extern "C" void guest_idle_tick(void) {
     MemoryInline::Write32Slow(kRetraceCount, count);
     g_retrace++;
     MemoryInline::Write32Slow(kFlushFlag, 0);        // VIFlush: pengaturan layar langsung berlaku
+    video_suara(c);
     pad_classic();
     cheat_tick();
 #ifndef __SWITCH__   // hanya simulasi: di Switch rincian berkala ini membengkakkan log dan menambah tulisan ke SD

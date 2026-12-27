@@ -43,6 +43,80 @@ extern "C" int guest_load_fst(const char *fstPath, const char *gameDir) {
     return 0;
 }
 
+// Video dibaca berurutan, sedangkan satu pembacaan dari SD menahan seluruh game. Thread ini membaca 2 MB di depan,
+// sehingga permintaan game biasanya tinggal menyalin.
+namespace {
+constexpr uint64_t kVideoCincin = 2u << 20, kVideoPotong = 128u << 10;
+struct {
+    pthread_mutex_t kunci = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+    std::string path;
+    uint64_t awal = 0, isi = 0, ukuran = 0;   // [awal, isi) sudah terbaca; cincin diindeks posisi berkas
+    uint32_t versi = 0;                       // naik tiap ganti berkas atau lompat
+    uint8_t *cincin = nullptr;
+    bool jalan = false;
+} g_video;
+}
+static void *video_thread(void *) {
+#ifdef __SWITCH__
+    svcSetThreadCoreMask(threadGetCurHandle(), 0, 1);   // hampir selalu menunggu SD
+#endif
+    static uint8_t potong[kVideoPotong];
+    FILE *f = nullptr;
+    std::string buka;
+    uint64_t di = 0;
+    pthread_mutex_lock(&g_video.kunci);
+    for (;;) {
+        while (g_video.path.empty() || g_video.isi >= g_video.ukuran || g_video.isi - g_video.awal + kVideoPotong > kVideoCincin)
+            pthread_cond_wait(&g_video.cv, &g_video.kunci);
+        const uint32_t versi = g_video.versi;
+        const uint64_t at = g_video.isi, n = std::min(kVideoPotong, g_video.ukuran - at);
+        const std::string path = g_video.path;
+        pthread_mutex_unlock(&g_video.kunci);
+        if (buka != path) { if (f) std::fclose(f); f = std::fopen(path.c_str(), "rb"); buka = path; di = 0; if (f) std::setvbuf(f, nullptr, _IONBF, 0); }
+        if (f && di != at) std::fseek(f, long(at), SEEK_SET);
+        const size_t dapat = f ? std::fread(potong, 1, n, f) : 0;
+        di = at + dapat;
+        std::memset(potong + dapat, 0, n - dapat);
+        pthread_mutex_lock(&g_video.kunci);
+        if (versi != g_video.versi) continue;
+        const uint64_t p = at % kVideoCincin, a = std::min(n, kVideoCincin - p);
+        std::memcpy(g_video.cincin + p, potong, a);
+        std::memcpy(g_video.cincin, potong + a, n - a);
+        g_video.isi = at + n;
+        pthread_cond_broadcast(&g_video.cv);
+    }
+    return nullptr;
+}
+static bool video_baca(const std::string &path, uint64_t at, uint8_t *ke, uint32_t len) {
+    if (len > kVideoCincin - kVideoPotong) return false;
+    pthread_mutex_lock(&g_video.kunci);
+    if (!g_video.jalan) {
+        g_video.cincin = static_cast<uint8_t *>(std::malloc(kVideoCincin));
+        pthread_t t;
+        if (!g_video.cincin || pthread_create(&t, nullptr, video_thread, nullptr)) { pthread_mutex_unlock(&g_video.kunci); return false; }
+        g_video.jalan = true;
+    }
+    if (path != g_video.path) {
+        FILE *f = std::fopen(path.c_str(), "rb");
+        if (!f) { pthread_mutex_unlock(&g_video.kunci); return false; }
+        std::fseek(f, 0, SEEK_END);
+        g_video.path = path; g_video.ukuran = uint64_t(std::ftell(f)); g_video.awal = g_video.isi = at; g_video.versi++;
+        std::fclose(f);
+    } else if (at < g_video.awal || at > g_video.isi) { g_video.awal = g_video.isi = at; g_video.versi++; }
+    g_video.awal = at;
+    const uint64_t akhir = std::min<uint64_t>(at + len, g_video.ukuran);
+    pthread_cond_broadcast(&g_video.cv);
+    while (g_video.isi < akhir) pthread_cond_wait(&g_video.cv, &g_video.kunci);
+    const uint64_t ada = akhir > at ? akhir - at : 0, p = at % kVideoCincin, a = std::min(ada, kVideoCincin - p);
+    std::memcpy(ke, g_video.cincin + p, a);
+    std::memcpy(ke + a, g_video.cincin, ada - a);
+    std::memset(ke + ada, 0, len - ada);
+    pthread_cond_broadcast(&g_video.cv);
+    pthread_mutex_unlock(&g_video.kunci);
+    return true;
+}
+
 // 24 pembacaan terakhir, ditulis ke log bila game menampilkan layar galatnya
 struct Bacaan { std::string path; uint32_t offset, len, dst; };
 static Bacaan g_bacaan[24];
@@ -64,6 +138,13 @@ static uint32_t dvd_read(uint32_t info, uint32_t dst, uint32_t len, uint32_t off
 #ifndef __SWITCH__   // hanya simulasi: di Switch ratusan baris ini memperlambat pemuatan
         if (n++ < 400) host_log("[dvd] baca %s offset=0x%X len=0x%X -> 0x%08X", e.path.c_str(), offset, len, dst);
 #endif
+        if (e.path.compare(0, 7, "/movie/") == 0) {
+            const uint64_t t0 = host_us();
+            if (uint8_t *ram = const_cast<uint8_t *>(guest_ptr(dst, len)); ram && video_baca(g_gameDir + e.path, offset, ram, len)) {
+                g_perf[PERF_DISC] += host_us() - t0;
+                return len;
+            }
+        }
         // file dibiarkan terbuka: membuka ulang di SD lambat, dan musik membaca potongan terus-menerus
         static std::vector<std::pair<uint32_t, FILE *>> open;
         FILE *f = nullptr;

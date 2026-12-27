@@ -106,19 +106,52 @@ static bool ai_video() {
     const uint32_t cb = MemoryInline::Read32Slow(kAIDCallback);
     return cb && cb != kAXOutAiCallback;
 }
+// Laju suara tertulis di berkas videonya (MOGetAudioFrequency): logo Level-5 48 kHz, video pembuka 32 kHz.
+static uint32_t ai_laju() {
+    const uint32_t f = MemoryInline::Read32Slow(kVideoFrekuensi);
+    return f >= 16000 && f <= 48000 ? f : 32000;
+}
 static void ai_frame(CpuContext *c) {
     const uint32_t n = std::min<uint32_t>(g_aiPanjang / 4, 8192);
     if (const uint8_t *p = n ? guest_ptr(0x80000000u | g_aiAlamat, n * 4) : nullptr) {
-        static int16_t out[8192 * 2];
-        for (uint32_t i = 0; i < n; i++) { out[i * 2] = ax_s16(p + i * 4 + 2); out[i * 2 + 1] = ax_s16(p + i * 4); }   // urutan AI: kanan, kiri
-        host_audio(out, n);
+        static int16_t out[16384 * 2];
+        static int32_t lalu[2];
+        static uint32_t pos;                             // 16.16, dari laju berkas ke 32 kHz milik cincin suara
+        const uint32_t langkah = uint32_t((uint64_t(ai_laju()) << 16) / 32000);
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            const int32_t kini[2] = {ax_s16(p + i * 4 + 2), ax_s16(p + i * 4)};   // urutan AI: kanan, kiri
+            for (; pos < 0x10000u && k < 16384; pos += langkah, k++)
+                for (int s = 0; s < 2; s++) out[k * 2 + s] = int16_t(lalu[s] + (((kini[s] - lalu[s]) * int64_t(pos)) >> 16));
+            pos -= 0x10000u;
+            lalu[0] = kini[0]; lalu[1] = kini[1];
+        }
+        host_audio(out, int(k));
     } else {
         static const int16_t hening[192] = {};
         host_audio(hening, 96);
     }
     ios_reply(c, MemoryInline::Read32Slow(kAIDCallback), 0, 0);
 }
-static void suara_frame(CpuContext *c) { if (ai_video()) ai_frame(c); else ax_frame(c); }
+// Pemutar video mendekode satu gambar tiap satu penampung suara habis, jadi jadwal callback ini menentukan kelancaran
+// gambarnya. Penampung diminta menurut waktu sebenarnya dan tepat pada retrace, bukan menurut sisa cadangan pemutar host
+// (turunnya bertangga 21 ms, dua gambar selesai berdekatan dan yang pertama tidak pernah tampil).
+static void video_suara(CpuContext *c) {
+    static uint64_t jatuh;
+    if (!ai_video()) { jatuh = 0; return; }
+    const uint64_t kini = host_us();
+    if (!jatuh || kini > jatuh + 200000) jatuh = kini;
+    for (int i = 0; i < 6 && ai_video() && jatuh <= kini + 8333; i++) {
+        const uint32_t n = std::min<uint32_t>(g_aiPanjang / 4, 8192);
+        uint64_t lama = n ? uint64_t(n) * 1000000 / ai_laju() : 3000;
+        const int sisa = host_audio_level();             // jam pemutar host sedikit berbeda: kejar atau tahan 2%
+        if (sisa < 2200) lama = lama * 49 / 50;
+        else if (sisa > 4200) lama = lama * 51 / 50;
+        jatuh += lama;
+        ai_frame(c);
+    }
+}
+static void suara_frame(CpuContext *c) { ax_frame(c); }
 
 // frame AX = 3 ms; 5 detik lancar kira-kira 1667 frame
 static void ax_report() {

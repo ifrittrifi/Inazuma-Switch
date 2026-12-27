@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <pthread.h>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -144,6 +145,10 @@ static void trace(const char *name, CpuContext *c) {
 void sim_tumpukan(const char *);
 #endif
 #include "ios.inc"
+#ifdef __SWITCH__
+extern "C" uint32_t threadGetCurHandle(void);
+extern "C" uint32_t svcSetThreadCoreMask(uint32_t handle, int32_t core, uint32_t mask);
+#endif
 #include "dvd.inc"
 #include "threads.inc"
 #include "ax.inc"

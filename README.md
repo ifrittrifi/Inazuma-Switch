@@ -28,7 +28,7 @@ Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R
 |---|---|
 | `[video] resolution` | `2` = 2x (bawaan), `1` = asli Wii, `3` = 3x, `0` = ikut layar (2 handheld, 3 dock) |
 | `[cheat] regen_lightning_gauge`, `regen_fire_gauge`, `regen_tp` | angka = persen dari maksimum per detik, `false` = mati |
-| `[cheat] unlock_all_character`, `unlock_all_hissatsu` | `true` / `false`; permanen hanya bila game di-save |
+| `[cheat] unlock_all_character`, `unlock_all_hissatsu`, `unlock_all_teams` | `true` / `false`; permanen hanya bila game di-save |
 | `[cheat] money` | angka 0 sampai 99999999 (ditahan di angka itu), `false` = mati |
 
 ## Workflow (semua manual)

@@ -17,6 +17,7 @@ const Kunci kDaftar[] = {
     {"cheat", "unlock_all_character", "false", "# true = terbuka. Menjadi permanen setelah game di-save."},
     {"cheat", "unlock_all_hissatsu", "false", nullptr},
     {"cheat", "money", "false", "# Angka = jumlah uang (0 sampai 99999999), tanpa titik atau koma. false = mati."},
+    {"cheat", "unlock_all_teams", "false", nullptr},
     {"log", "profil", "1", "# 1 = catat fungsi terberat ke log (sedikit memperlambat game), 0 = mati"},
 };
 
@@ -108,9 +109,10 @@ Config muat() {
     c.karakter = nilai[4] == "true";
     c.jurus = nilai[5] == "true";
     c.uang = uang(nilai[6]);
-    c.profil = nilai[7] == "true" || nilai[7] == "1";
-    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d uang=%lld profil=%d", c.resolusi,
-             c.petir, c.api, c.tp, c.karakter, c.jurus, (long long)c.uang, c.profil);
+    c.tim = nilai[7] == "true";
+    c.profil = nilai[8] == "true" || nilai[8] == "1";
+    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d tim=%d uang=%lld profil=%d", c.resolusi,
+             c.petir, c.api, c.tp, c.karakter, c.jurus, c.tim, (long long)c.uang, c.profil);
     return c;
 }
 }  // namespace
