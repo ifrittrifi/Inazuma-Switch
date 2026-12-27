@@ -94,14 +94,45 @@ SKIP(8028A0D0, "OSReport", pesan_game("OSReport", c->gpr[3], c->lr))
 SKIP(8028A150, "OSVReport", pesan_game("OSVReport", c->gpr[3], c->lr))
 SKIP(80286A30, "PPCHalt", (host_log("[galat] PPCHalt"), host_guest_halt()))
 
-// Berkas terkompresi tanpa kepala FC AA 55 A7 membuat game berhenti (shdUnpackGetSize). Catat isi yang diterimanya,
-// berkas jurus yang sedang dipegang (g_pWaza + 6052: 7 cFile, +4 alamat, +8 ukuran) dan isi paket MCB di memori.
+// Gambar nama jurus versi final dikompres tanpa kepala FC AA 55 A7 (+4 ukuran jadi). shdUnpack menerimanya, tetapi
+// shdUnpackGetSize menghentikan game; ukurannya dihitung dari aliran datanya. 0 = bukan data terkompresi.
+static uint32_t ukuran_tanpa_kepala(uint32_t p) {
+    uint32_t n = 0;
+    const uint32_t batas = p + 0x400000;
+    auto baca = [&]() -> uint32_t { const uint8_t *q = p < batas ? guest_ptr(p, 1) : nullptr; p++; return q ? *q : 0x100u; };
+    while (n <= 0x2000000) {
+        const uint32_t k = baca();
+        if (k == 0) return n;
+        if (k > 0xFF) return 0;
+        uint32_t panjang, x = 0;
+        if (k & 0x80) {                       // salin dari hasil: jarak 13 bit, lalu sambungan 011nnnnn
+            x = baca();
+            const uint32_t jarak = (k & 0x1F) << 8 | x;
+            if (x > 0xFF || jarak == 0 || jarak > n) return 0;
+            n += (k >> 5 & 3) + 4;
+            for (const uint8_t *q; (q = guest_ptr(p, 1)) && (*q & 0xE0) == 0x60; p++) n += *q & 0x1F;
+        } else if (k & 0x40) {                // ulang satu byte
+            panjang = k & 0x0F;
+            if (k & 0x10) panjang = panjang << 8 | (x = baca());
+            if (x > 0xFF || baca() > 0xFF) return 0;
+            n += panjang + 4;
+        } else {                              // salin apa adanya
+            panjang = k & 0x1F;
+            if (k & 0x20) panjang = panjang << 8 | (x = baca());
+            if (x > 0xFF) return 0;
+            n += panjang; p += panjang;
+        }
+    }
+    return 0;
+}
+// Bila tetap salah, catat berkas jurus yang sedang dipegang (g_pWaza + 6052: 7 cFile, +4 alamat, +8 ukuran) dan paketnya.
 ASLI(80333BB4)
 extern "C" void __wrap_func_80333BB4(CpuContext *c) {
     const uint32_t a = c->gpr[3];
     auto kata = [](uint32_t p) { return guest_ptr(p, 4) ? MemoryInline::Read32Slow(p) : 0u; };
     auto balik = [&](uint32_t p) { return __builtin_bswap32(kata(p)); };
     if (kata(a) != 0xFCAA55A7u) {
+        if (const uint32_t n = ukuran_tanpa_kepala(a)) { c->gpr[3] = n; return; }
         host_log("[galat] kepala salah di 0x%08X: %08X %08X %08X %08X lr=0x%08X", a, kata(a), kata(a + 4), kata(a + 8), kata(a + 12), c->lr);
         const uint32_t waza = kata(0x8050D820u);
         for (uint32_t i = 0; waza && i < 7; i++)
