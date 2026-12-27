@@ -92,8 +92,3 @@ static void pesan_game(const char *jenis, uint32_t fmt, uint32_t lr) {
 }
 SKIP(8028A0D0, "OSReport", pesan_game("OSReport", c->gpr[3], c->lr))
 SKIP(8028A150, "OSVReport", pesan_game("OSVReport", c->gpr[3], c->lr))
-// pemutar video (Mobiclip): dekodenya sepenuhnya di CPU. main.cpp menaikkan kecepatan CPU selama video tampil.
-extern volatile uint64_t g_videoTampil;
-volatile uint64_t g_videoTampil;
-ASLI(80345964)
-extern "C" void __wrap_func_80345964(CpuContext *c) { g_videoTampil = host_us(); __real_func_80345964(c); }   // Movie_Draw
