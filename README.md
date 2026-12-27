@@ -47,6 +47,7 @@ Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R
 | `game/` | `main.dol`, `InazumaWii.elf`, `CustomCode.bin`: bahan rekompilasi |
 | `inazuma.yml` | proyek penerjemah [WiiCompiled](https://github.com/patchzyy/Wiicompiled) (dipin di workflow) |
 | `tools/gabung_mod.py` | menyatukan mod Xtreme ke `main.dol`, membuat peta fungsi |
+| `tools/pecah.py` | menyiapkan hasil terjemahan: fungsi dikumpulkan per berkas besar agar saling memanggil langsung |
 | `runtime/hooks.inc`, `alamat.h` | fungsi SDK yang diganti dan alamatnya |
 | `runtime/*.inc` | thread, alarm, layar, suara (AX), disc, IOS, NAND, kontroler, cheat |
 | `runtime/gx*` | pengurai perintah GX: vertex, tekstur, register |

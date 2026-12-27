@@ -22,7 +22,10 @@
 #include <stdlib.h>
 #include <string>
 #include <string.h>
+#include <algorithm>
+#include <dlfcn.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 static pthread_mutex_t g_logLock = PTHREAD_MUTEX_INITIALIZER;
@@ -133,6 +136,7 @@ static uint32_t tombol(const char *s) {
 }
 static void ms(long n) { usleep(useconds_t(n) * 1000); }
 static void ketuk(const char *w, long lama, long jeda) { g_tombol = tombol(w); ms(lama); g_tombol = 0; ms(jeda); }
+extern volatile bool g_tanpaJurus;   // sim/uji.inc
 static void *skrip_thread(void *path) {
     FILE *f = fopen(static_cast<const char *>(path), "r");
     char b[256], w[100];
@@ -141,6 +145,9 @@ static void *skrip_thread(void *path) {
         Belok x{};
         if (sscanf(b, " press %99s %ld", w, &a) == 2) ketuk(w, a, 60);
         else if (sscanf(b, " wait %ld", &a) == 1) ms(a);
+        else if (strstr(b, "tanpajurus")) g_tanpaJurus = true;
+        else if (sscanf(b, " tahan %lx %lx %ld", &a, &c, &d) == 3)     // tulis kata berulang selama d ms
+            for (const uint64_t habis = host_us() + uint64_t(d) * 1000; host_us() < habis; ms(5)) poke(uint32_t(a), uint32_t(c));
         else if (sscanf(b, " until %ld %ld %ld %99s", &a, &c, &d, w) == 4) {
             const time_t habis = time(nullptr) + d;
             auto sampai = [&] { return int(word(kAdegan)) == a && (c < 0 || int(word(kSubAdegan)) == c); };
@@ -150,6 +157,11 @@ static void *skrip_thread(void *path) {
             const time_t habis = time(nullptr) + c;
             while (tugas_menu() != uint32_t(a) && time(nullptr) < habis) ketuk(w, 150, 1200);
             host_log("[skrip] tugas %lx: %s", a, tugas_menu() == uint32_t(a) ? "SAMPAI" : "WAKTU HABIS");
+        } else if (sscanf(b, " tunggu %lx %lx %ld %99s", &a, &c, &d, w) == 4) {   // tekan tombol sampai kata di alamat a = c
+            const time_t habis = time(nullptr) + d;
+            while (word(uint32_t(a)) != uint32_t(c) && time(nullptr) < habis) { if (char *g = strchr(w, '/')) { *g = 0; ketuk(w, 150, 1200); *g = '/'; if (word(uint32_t(a)) != uint32_t(c)) ketuk(g + 1, 150, 1200); }   // dua tombol bergantian
+                else if (tombol(w)) ketuk(w, 150, 700); else ms(100); }
+            host_log("[skrip] tunggu %lx: %lx (diminta %lx)", a, long(word(uint32_t(a))), c);
         } else if (sscanf(b, " belok %ld %ld %ld %ld %lx %lx", &x.h, &x.l, &x.h2, &x.l2, &x.at, &x.kata) >= 4) {
             if (g_nbelok < 8) { g_belok[g_nbelok] = x; g_nbelok = g_nbelok + 1; }
         } else if (sscanf(b, " poke %lx %lx", &a, &c) == 2) poke(uint32_t(a), uint32_t(c));
@@ -167,6 +179,39 @@ static void *skrip_thread(void *path) {
 }
 
 extern pthread_t g_fiberRunning;
+// ---- profil: tiap 1 ms alamat instruksi thread guest dicatat; tiap 10 detik fungsi terberat ditulis ----
+static uint64_t g_sampel[16384], g_pemanggil[16384];
+static volatile uint32_t g_nsampel;
+static void on_profil(int, siginfo_t *, void *u) {
+    const uint32_t n = g_nsampel;
+    const auto &r = static_cast<ucontext_t *>(u)->uc_mcontext.gregs;
+    if (n < 16384) { g_sampel[n] = uint64_t(r[REG_RIP]); g_pemanggil[n] = *reinterpret_cast<uint64_t *>(r[REG_RSP]); g_nsampel = n + 1; }
+}
+static void *profil_thread(void *) {
+    for (;;) {
+        for (int i = 0; i < 10000; i++) { usleep(1000); if (g_fiberRunning) pthread_kill(g_fiberRunning, SIGUSR2); }
+        const uint32_t n = g_nsampel;
+        std::map<std::string, uint32_t> hitung;
+        for (uint32_t i = 0; i < n; i++) {
+            Dl_info d{};
+            std::string s = dladdr(reinterpret_cast<void *>(g_sampel[i]), &d) && d.dli_sname ? d.dli_sname : "?";
+            if (s == "?") {   // memcpy dan sejenisnya di libc: sebut pemanggilnya
+                Dl_info e{};
+                char k[24]; snprintf(k, sizeof k, "+%llX", (unsigned long long)(g_sampel[i] - uint64_t(d.dli_fbase)));
+                s = (dladdr(reinterpret_cast<void *>(g_pemanggil[i]), &e) && e.dli_sname ? std::string("libc<") + e.dli_sname : std::string("libc") + k);
+            }
+            hitung[s]++;
+        }
+        g_nsampel = 0;
+        std::vector<std::pair<uint32_t, std::string>> urut;
+        for (auto &h : hitung) urut.push_back({h.second, h.first});
+        std::sort(urut.rbegin(), urut.rend());
+        std::string s;
+        for (size_t i = 0; i < urut.size() && i < 24; i++) s += " " + urut[i].second.substr(0, 60) + ":" + std::to_string(urut[i].first);
+        host_log("[profil] adegan %u/%u sampel=%u%s", word(kAdegan), word(kSubAdegan), n, s.c_str());
+    }
+    return nullptr;
+}
 static void on_crash(int sig) {
     signal(sig, SIG_DFL);
     printf("[crash] sinyal %d\n", sig);
@@ -197,10 +242,22 @@ int main(int argc, char **argv) {
     muat_ganti(argv[4]);
     if (guest_load_dol(argv[1]) != 0 || guest_load_fst(argv[3], argv[4]) != 0) return 1;
     const bool gambar = layar_init(getenv("SIM_SKALA") ? atoi(getenv("SIM_SKALA")) : 1);
+    if (getenv("SIM_PROFIL")) {
+        struct sigaction p{};
+        p.sa_sigaction = on_profil; p.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+        sigaction(SIGUSR2, &p, nullptr);
+        pthread_t q; pthread_create(&q, nullptr, profil_thread, nullptr);
+    }
     pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 256u << 20);
     pthread_t t, s;
     if (pthread_create(&t, &at, guest_thread, nullptr)) { perror("thread"); return 1; }
     if (argc > 5) pthread_create(&s, nullptr, skrip_thread, argv[5]);
+    {   // kecepatan mesin uji, agar angka profil antarjalan bisa dibandingkan
+        const uint64_t t0 = host_us();
+        volatile uint32_t v = 1;
+        for (int i = 0; i < 50000000; i++) v = v * 1664525u + 1013904223u;
+        host_log("[mesin] %llu ms", (unsigned long long)((host_us() - t0) / 1000));
+    }
     const uint64_t mulai = host_us();
     uint64_t lapor = mulai + 10000000;
     uint32_t frame = 0, dilukis = 0, sisa = 0;

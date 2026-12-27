@@ -44,9 +44,12 @@ jobs:
           cd wc
           dotnet build translator/src/Translator.Cli/Translator.Cli.csproj -c Release > "$RUNNER_TEMP/dotnet.log" || { cat "$RUNNER_TEMP/dotnet.log"; exit 1; }
           dotnet translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll \
-            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
+            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml \
+            --output-metadata build/inazuma/keluaran.json --emit-build-shards build/inazuma/pecahan \
+            --native-source-dir projects/inazuma/native/src > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
             || { tail -n 80 "$GITHUB_WORKSPACE/translate.log"; exit 1; }
           tail -n 15 "$GITHUB_WORKSPACE/translate.log"; ls build/inazuma/functions | wc -l
+          python3 "$GITHUB_WORKSPACE/mine/tools/pecah.py" build/inazuma/pecahan "$GITHUB_WORKSPACE/mine/runtime" build/inazuma/sumber
 
       - name: Cetak fungsi
         if: ${{ inputs.fungsi != '' }}

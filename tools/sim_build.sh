@@ -27,7 +27,7 @@ AR=ar NM=nm OBJCOPY=objcopy
 "$OBJCOPY" --redefine-sym _ZN12MemoryInline22g_fullReadablePageBiasE=ina_sched_bias "$O/sched.o"
 "$NM" -u "$O/sched.o" | grep -q ina_sched_bias || { echo "penjadwal tidak memakai tabel bias: idle tidak terdeteksi"; exit 1; }
 WRAP=""
-for a in $(grep -oE '^(TRACE|SKIP)\([0-9A-F]+|__wrap_func_[0-9A-F]{8}' "$MINE/runtime/hooks.inc" | grep -oE '[0-9A-F]{8}$'); do
+for a in $(grep -hoE '^(TRACE|SKIP)\([0-9A-F]+|__wrap_func_[0-9A-F]{8}' "$MINE/runtime/hooks.inc" "$MINE/sim/uji.inc" | grep -oE '[0-9A-F]{8}$'); do
   WRAP="$WRAP -Wl,--wrap=func_$a"
 done
 clang++ -fuse-ld=lld -rdynamic -pthread $WRAP "$O"/*.o "$LIB" -lm -ldl -o "$OUT/sim"

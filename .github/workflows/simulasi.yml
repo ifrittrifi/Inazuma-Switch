@@ -52,9 +52,12 @@ jobs:
           cd wc
           dotnet build translator/src/Translator.Cli/Translator.Cli.csproj -c Release > "$RUNNER_TEMP/dotnet.log" || { cat "$RUNNER_TEMP/dotnet.log"; exit 1; }
           dotnet translator/src/Translator.Cli/bin/Release/net8.0/Translator.Cli.dll \
-            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
+            translate-recursive 0x80004050 --project projects/inazuma/inazuma.yml \
+            --output-metadata build/inazuma/keluaran.json --emit-build-shards build/inazuma/pecahan \
+            --native-source-dir projects/inazuma/native/src > "$GITHUB_WORKSPACE/translate.log" 2>&1 \
             || { tail -n 80 "$GITHUB_WORKSPACE/translate.log"; exit 1; }
           tail -n 15 "$GITHUB_WORKSPACE/translate.log"; ls build/inazuma/functions | wc -l
+          python3 "$GITHUB_WORKSPACE/mine/tools/pecah.py" build/inazuma/pecahan "$GITHUB_WORKSPACE/mine/runtime" build/inazuma/sumber "$GITHUB_WORKSPACE/mine/sim/uji.inc"
 
       - name: Pulihkan cache objek
         uses: actions/cache/restore@v4
@@ -68,7 +71,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/objcache"
           CXX=clang++ AR=ar ARCH="-march=x86-64-v3" INCREMENTAL=1 bash mine/tools/compile_recomp.sh \
-            "$GITHUB_WORKSPACE/wc/build/inazuma/functions" "$GITHUB_WORKSPACE/wc/runtime/include" \
+            "$GITHUB_WORKSPACE/wc/build/inazuma/sumber" "$GITHUB_WORKSPACE/wc/runtime/include" \
             "$RUNNER_TEMP/out" "$RUNNER_TEMP/objcache"
 
       - name: Simpan cache objek
@@ -92,7 +95,7 @@ jobs:
           TOMBOL2: ${{ inputs.tombol2 }}
           CONFIG: ${{ inputs.config }}
         run: |
-          export SIM_DIR=$RUNNER_TEMP/sd VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          export SIM_PROFIL=1 SIM_DIR=$RUNNER_TEMP/sd VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
           mkdir -p "$SIM_DIR/game"; python3 mine/tools/susun_uji.py uji "$SIM_DIR/game"
           [ -z "$CONFIG" ] || tr ';' '\n' <<< "$CONFIG" > "$SIM_DIR/config.ini"
           jalan() {

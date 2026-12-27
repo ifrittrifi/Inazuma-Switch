@@ -43,6 +43,16 @@ extern "C" int guest_load_fst(const char *fstPath, const char *gameDir) {
     return 0;
 }
 
+// 24 pembacaan terakhir, ditulis ke log bila game menampilkan layar galatnya
+struct Bacaan { std::string path; uint32_t offset, len, dst; };
+static Bacaan g_bacaan[24];
+static uint32_t g_nbacaan;
+static void dvd_terakhir() {
+    for (uint32_t i = g_nbacaan > 24 ? g_nbacaan - 24 : 0; i < g_nbacaan; i++) {
+        const Bacaan &b = g_bacaan[i % 24];
+        host_log("[galat] baca %s offset=0x%X len=0x%X -> 0x%08X", b.path.c_str(), b.offset, b.len, b.dst);
+    }
+}
 // baca `len` byte dari file yang diwakili DVDFileInfo ke memori guest
 static uint32_t dvd_read(uint32_t info, uint32_t dst, uint32_t len, uint32_t offset) {
     const uint32_t start = MemoryInline::Read32Slow(info + 0x30);
@@ -50,6 +60,7 @@ static uint32_t dvd_read(uint32_t info, uint32_t dst, uint32_t len, uint32_t off
     for (const DiscFile &e : g_disc) {
         if (e.start != start) continue;
         static int n;
+        g_bacaan[g_nbacaan++ % 24] = {e.path, offset, len, dst};
 #ifndef __SWITCH__   // hanya simulasi: di Switch ratusan baris ini memperlambat pemuatan
         if (n++ < 400) host_log("[dvd] baca %s offset=0x%X len=0x%X -> 0x%08X", e.path.c_str(), offset, len, dst);
 #endif

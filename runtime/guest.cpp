@@ -152,6 +152,9 @@ void sim_tumpukan(const char *);
 #include "cheat.inc"
 #include "vi.inc"
 #include "hooks.inc"
+#ifndef __SWITCH__
+#include "../sim/uji.inc"
+#endif
 
 extern "C" void guest_run(void) {
     g_info.resize(g_regCount);

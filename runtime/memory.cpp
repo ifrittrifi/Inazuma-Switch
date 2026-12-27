@@ -11,13 +11,12 @@
 #ifndef __SWITCH__
 void sim_tumpukan(const char *);   // sim/host.cpp
 #endif
-namespace GuestFlat { bool g_requiresCheckedAccess = true; }
 namespace RecompMod { std::atomic<uint8_t> g_executableWriteGuardPages[kExecutableWriteGuardPageCount]{}; }
 
 namespace {
 uint8_t mem1[0x01800000] __attribute__((aligned(4096)));
 uint8_t mem2[0x04000000] __attribute__((aligned(4096)));
-uint8_t lcache[0x4000] __attribute__((aligned(64)));
+uint8_t lcache[0x100000 + 64] __attribute__((aligned(64)));   // 16 KB, dilebihkan agar satu potongan tabel bias penuh
 uint64_t mmio_reads, mmio_writes, bad;
 uint32_t last_mmio, idle_reads;
 
@@ -73,8 +72,8 @@ template <class T> T rd(uint32_t a) {
 }
 template <class T> void wr(uint32_t a, T v) {
     T be = swap(v);
-    if (uint8_t *p = ptr(a, sizeof(T))) { std::memcpy(p, &be, sizeof(T)); return; }
     if (MemoryInline::IsGpuFifoAddress(a)) { gx_write(reinterpret_cast<const uint8_t *>(&be), sizeof(T)); return; }
+    if (uint8_t *p = ptr(a, sizeof(T))) { std::memcpy(p, &be, sizeof(T)); return; }
     if (MemoryInline::IsMmioAddress(a)) {
         last_mmio = a;
         if (mmio_writes++ < 200) host_log("[mmio] tulis 0x%08X = 0x%llX", a, (unsigned long long)v);
@@ -153,6 +152,7 @@ extern "C" void guest_mmio_status(void) {
 extern "C" int guest_load_dol(const char *path) {
     for (uint32_t base : {0x00000000u, 0x80000000u, 0xC0000000u}) map_fast(base, mem1, sizeof mem1);
     for (uint32_t base : {0x10000000u, 0x90000000u, 0xD0000000u}) map_fast(base, mem2, sizeof mem2);
+    MemoryInline::g_fullReadablePageBias[0xE00] = MemoryInline::g_fullWritablePageBias[0xE00] = reinterpret_cast<uintptr_t>(lcache) - 0xE0000000u + 1;
     FILE *f = std::fopen(path, "rb");
     if (!f) { host_log("tidak bisa membuka %s", path); return 1; }
     uint8_t h[0x100];

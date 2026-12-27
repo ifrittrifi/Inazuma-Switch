@@ -15,7 +15,7 @@ inc = Path(sys.argv[1]) / "runtime/include/guest_abi"
 def sub(path, pattern, repl, count=1):
     text = path.read_text()
     new, n = re.subn(pattern, repl, text)
-    if n != count:
+    if not n or count and n != count:
         sys.exit(f"patch_wc: {path.name}: '{pattern}' cocok {n} kali, harusnya {count}")
     path.write_text(new)
 
@@ -142,4 +142,64 @@ sub(jt, r"(                value = unchecked\(\(uint\)\(hi \+ low\)\);\n        
                 break;
             }
 """)
+def isi(path, nama, badan):
+    """Ganti isi fungsi inline `nama` (semua definisinya) dengan `badan`."""
+    text, n, at = path.read_text(), 0, 0
+    pola = re.compile(rf"\b{nama}\([^;{{}}]*\)\s*(?:noexcept\s*)?\{{")
+    while m := pola.search(text, at):
+        buka, i = 1, m.end()
+        while buka:
+            buka += {"{": 1, "}": -1}.get(text[i], 0)
+            i += 1
+        text = text[:m.end()] + " " + badan + " }" + text[i:]
+        at, n = m.end() + len(badan), n + 1
+    if not n:
+        sys.exit(f"patch_wc: {nama} tidak ada di {path.name}")
+    path.write_text(text)
+
+
+# Aritmetika pecahan. Aslinya meniru Broadway sampai bit terakhir: isi NaN, pembulatan pengali 25 bit, pembulatan ganda
+# fmadds, dan batas FLT_MIN diperiksa di setiap operasi. Di sini cukup operasi host biasa.
+flt = inc.parent / "isa/ppc_isa_float.h"
+isi(flt, "PpcForce25BitInline", "return value;")
+isi(flt, "PpcForceSingleValueInline", "return static_cast<float>(value);")
+isi(flt, "PpcAccurateSingleMaddIntermediateInline", "return std::fma(a, c, Subtract ? -b : b);")
+isi(flt, "PpcSingleResultNeedsGenericInline", "return result != result;")   # NaN juga penanda "nilai tidak diketahui"
+isi(flt, "PpcPairNanLaneBitsInline", "return 0;")
+isi(flt, "PpcFlushSingleForNiInline", "return value;")
+
+# Runtime ini selalu memakai jalur terperiksa: jadikan tetapan supaya kompiler membuang cabangnya.
+sub(inc / "flat_memory.h", r"extern bool g_requiresCheckedAccess;\ninline bool RequiresCheckedAccess\(\) noexcept \{ return g_requiresCheckedAccess; \}",
+    "inline constexpr bool RequiresCheckedAccess() noexcept { return true; }")
+isi(mem, "ConvertPpcKnownSingleToSingleBits", "return PpcBitCastToU32Inline(static_cast<float>(value));")
+
+# Penulisan "register + jarak" (hampir semua penulisan ke struktur game). Dalam mode terperiksa aslinya memanggil
+# ColdWrite, yaitu fungsi di luar jalur yang menyimpan semua register. Tulis langsung lewat tabel bias saja; alamat
+# MMIO dan FIFO GX tidak ada di tabel itu sehingga tetap jatuh ke jalur "Slow".
+sub(mem, r"    if \(GuestFlat::RequiresCheckedAccess\(\) \|\| FlatDispMayWriteMmio\(base\)\) \[\[unlikely\]\]\n        return ColdWrite<.*\n", "", 8)
+sub(mem, r"(MKW_MEMORY_FORCE_INLINE void FlatWrite\w+\(uint32_t address, \w+ value(?:, float shadow)?\) \{\n(?:    (?:const )?uint\d+_t bits.*\n|    std::memcpy.*\n)*?)    if \(GuestFlat::RequiresCheckedAccess\(\)\) \{ Memory::Write.*\n",
+    lambda m: m.group(1), 8)
+sub(mem, r"    if \(FlatWriteNeedsPolicy\(address\)\) \[\[unlikely\]\] \{.*\n", "", 8)
+# satu tabel bias untuk baca dan tulis; potongan terakhir tiap wilayah kosong, jadi akses yang melewati batas 1 MB aman
+sub(mem, r"(TryWriteGuestScalarCoarse\(uint32_t address, T value\) \{\n.*\n)    if \(\(address & kPageMask\).*\n        return false;\n(    const uintptr_t encodedBias = )g_fullWritablePageBias",
+    lambda m: m.group(1) + m.group(2) + "g_fullReadablePageBias")
+sub(mem, r"(TryGetPointerCoarse\(.*\n    const uintptr_t encodedBias = )g_fullPageBias", lambda m: m.group(1) + "g_fullReadablePageBias")
+sub(mem, r"if \(bias == 0 \|\| g_fullReadablePageBias\[\(start \+ length - 1u\) >> kPageShift\] != bias\) \[\[unlikely\]\]", "(void)length;\n    if (bias == 0) [[unlikely]]")
+sub(mem, r"(?m)^inline (\w+ Memory::(?:Read|Write)\w+\()", lambda m: "[[gnu::always_inline]] inline " + m.group(1), 12)
+sub(psq, r"inline (double Ppc(?:Load|Store)\w*Psq\w*Inline\()", lambda m: "MKW_PPC_FORCE_INLINE " + m.group(1), None)
+# tidak ada kode game yang ditulis ulang saat jalan, jadi tidak ada halaman terlindungi
+isi(mem if "FlatWriteSpanTouchesExecutable(" in mem.read_text() else inc / "flat_write_policy.h", "FlatWriteSpanTouchesExecutable", "return false;")
+# jalur lambat memakai konvensi yang mempertahankan register pemanggil, sehingga fungsi kecil tidak perlu menyimpan apa pun
+sub(mem, r"MKW_MEMORY_NO_INLINE (inline void Write(?:Guest|Stack)\w+Outlined\()", lambda m: "MKW_PPC_COLD_PRESERVE " + m.group(1), 6)
+sub(mem, r"(?=\[\[gnu::always_inline\]\] inline uint8_t Memory::Read8\()",
+    "namespace MemoryInline { template <auto Baca> MKW_PPC_COLD_PRESERVE inline auto ColdRead(uint32_t address) { return Baca(address); } }\n")
+sub(mem, r"return MemoryInline::(Read\w+Slow)\(addr\);", lambda m: f"return MemoryInline::ColdRead<MemoryInline::{m.group(1)}>(addr);", 6)
+# semua didefinisikan di program yang sama: tidak perlu lewat tabel GOT
+sub(mem, r"extern uintptr_t g_fullReadablePageBias\[kPageCount\];", "extern uintptr_t g_fullReadablePageBias[kPageCount] __attribute__((visibility(\"hidden\")));")
+sub(inc.parent / "isa/ppc_isa_config.h", r"(#define MKW_PPC_COLD_PRESERVE MKW_PPC_NO_INLINE MKW_PPC_COLD)\n(#define MKW_PPC_COLD_LEAF MKW_PPC_NO_INLINE MKW_PPC_COLD)\n",
+    lambda m: m.group(1) + " __attribute__((preserve_most))\n" + m.group(2) + "\n")
+# bila tabel bias kosong, tidak ada tabel lain yang perlu dicoba: langsung ke memory.cpp (FIFO GX lewat sini)
+isi(mem, "WriteGuestScalarOutlined", "WriteScalarSlow(address, value);")
+isi(mem, "WriteGuestFloat32Outlined", "WriteFloat32Slow(address, value);")
+isi(mem, "WriteGuestFloat64Outlined", "WriteFloat64Slow(address, value);")
 print("patch_wc: ok")

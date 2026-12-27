@@ -24,7 +24,7 @@ extern "C" void guest_idle_tick(void) {
         // suara mengikuti pemutarnya: frame AX dibuat selama cadangan belum 100 ms. Satu panggilan
         // hanya satu frame, agar thread suara yang dibangunkan sempat bekerja sebelum frame berikutnya
         if (need_audio) { suara_frame(c); busy = false; return; }
-        const uint64_t until = std::min<uint64_t>(next, now + 2000);
+        const uint64_t until = std::min<uint64_t>(next, now + 500);   // alarm game (jeda antarframe video) diperiksa tiap 0,5 ms
         usleep(until - now);
         g_perf[PERF_WAIT] += until - now;
         if (until != next) { busy = false; return; }

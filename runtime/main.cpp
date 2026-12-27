@@ -148,6 +148,18 @@ static void shader_thread(void *) {
     for (;;) { svcSleepThread(10000000000ull); gpu_simpan_shader(); }
 }
 
+// Selama video tampil CPU dinaikkan ke 1785 MHz (mode resmi untuk layar pemuatan; GPU diturunkan, tetapi video hanya
+// satu gambar layar penuh). Kembali normal begitu video selesai.
+extern volatile uint64_t g_videoTampil;
+static void atur_cpu(void) {
+    static bool naik;
+    const bool mau = g_videoTampil && host_us() - g_videoTampil < 300000;
+    if (mau == naik) return;
+    naik = mau;
+    const Result rc = appletSetCpuBoostMode(mau ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
+    host_log("[cpu] %s untuk video: 0x%X", mau ? "dinaikkan" : "normal", rc);
+}
+
 int main(int, char **) {
     g_log = fopen(INA_DIR "/Inazuma-Switch.log", "w");
     if (g_log) setvbuf(g_log, NULL, _IOFBF, 1 << 16);
@@ -209,6 +221,7 @@ int main(int, char **) {
     int quit = 0;
     while (appletMainLoop()) {
         padUpdate(&pad);
+        atur_cpu();
         pad_publish(&pad);
         const u64 combo = HidNpadButton_Plus | HidNpadButton_Minus;
         quit = (padGetButtons(&pad) & combo) == combo ? quit + 1 : 0;

@@ -70,6 +70,16 @@ extern "C" void __wrap_func_800313B4(CpuContext *c) {
 }
 // pesan game: OSReport dicatat sekali tiap jenis (di Wii eceran tidak tampil di mana pun)
 static void pesan_game(const char *jenis, uint32_t fmt, uint32_t lr) {
+    if (fmt == 0x809012A8) {   // errtxt_buff: sys_err_prt baru saja menyusun pesan galat, sesudah ini game berhenti
+        host_log("[galat] game berhenti: %s", guest_str(fmt).c_str());
+        thread_chain("galat", 0, g_cpu.gpr[1]);
+        dvd_terakhir();
+#ifndef __SWITCH__
+        guest_status();
+        usleep(500000); _exit(0);
+#endif
+        return;
+    }
     static uint32_t sudah[60], n;
     for (uint32_t i = 0; i < n; i++)
         if (sudah[i] == fmt) return;
@@ -82,3 +92,8 @@ static void pesan_game(const char *jenis, uint32_t fmt, uint32_t lr) {
 }
 SKIP(8028A0D0, "OSReport", pesan_game("OSReport", c->gpr[3], c->lr))
 SKIP(8028A150, "OSVReport", pesan_game("OSVReport", c->gpr[3], c->lr))
+// pemutar video (Mobiclip): dekodenya sepenuhnya di CPU. main.cpp menaikkan kecepatan CPU selama video tampil.
+extern volatile uint64_t g_videoTampil;
+volatile uint64_t g_videoTampil;
+ASLI(80345964)
+extern "C" void __wrap_func_80345964(CpuContext *c) { g_videoTampil = host_us(); __real_func_80345964(c); }   // Movie_Draw
