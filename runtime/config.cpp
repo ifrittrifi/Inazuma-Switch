@@ -17,6 +17,7 @@ const Kunci kDaftar[] = {
     {"cheat", "unlock_all_character", "false", "# true = terbuka. Menjadi permanen setelah game di-save."},
     {"cheat", "unlock_all_hissatsu", "false", nullptr},
     {"cheat", "money", "false", "# Angka = jumlah uang (0 sampai 99999999), tanpa titik atau koma. false = mati."},
+    {"log", "profil", "1", "# 1 = catat fungsi terberat ke log (sedikit memperlambat game), 0 = mati"},
 };
 
 std::string rapi(const std::string &s) {
@@ -49,7 +50,7 @@ Config muat() {
     // nilai[i] = isi kunci ke-i; akhir[bagian] = baris sesudah judul bagian
     constexpr size_t N = sizeof kDaftar / sizeof *kDaftar;
     std::string nilai[N], bagian, lama;
-    bool ada[N] = {}, profil = false;
+    bool ada[N] = {};
     size_t barisLama = 0, barisLebar = 0;
     for (size_t i = 0; i < isi.size(); i++) {
         const std::string b = rapi(isi[i].substr(0, isi[i].find('#')));
@@ -59,9 +60,8 @@ Config muat() {
         const std::string k = rapi(b.substr(0, eq)), v = rapi(b.substr(eq + 1));
         if (bagian == "video" && k == "resolution_multiplier") { barisLama = i + 1; lama = v; }
         if (bagian == "video" && k == "widescreen") barisLebar = i + 1;
-        if (k == "profil") profil = v == "true" || v == "1";
         for (size_t n = 0; n < N; n++)
-            if (bagian == kDaftar[n].bagian && k == kDaftar[n].nama) { nilai[n] = v; ada[n] = true; }
+            if (k == kDaftar[n].nama && (bagian == kDaftar[n].bagian || k == "profil")) { nilai[n] = v; ada[n] = true; }
     }
     bool ubah = pindah || barisLama || barisLebar;
     auto buang = [&](size_t baris) {        // beserta keterangan di atasnya
@@ -108,9 +108,9 @@ Config muat() {
     c.karakter = nilai[4] == "true";
     c.jurus = nilai[5] == "true";
     c.uang = uang(nilai[6]);
-    c.profil = profil;
-    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d uang=%lld", c.resolusi,
-             c.petir, c.api, c.tp, c.karakter, c.jurus, (long long)c.uang);
+    c.profil = nilai[7] == "true" || nilai[7] == "1";
+    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d uang=%lld profil=%d", c.resolusi,
+             c.petir, c.api, c.tp, c.karakter, c.jurus, (long long)c.uang, c.profil);
     return c;
 }
 }  // namespace

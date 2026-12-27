@@ -184,7 +184,7 @@ int main(int, char **) {
     if (R_SUCCEEDED(ra)) ra = threadStart(&ta);
     host_log("suara=0x%X", ra);
 
-    // Profil CPU menjeda thread game dan grafis tiap 2 ms, jadi hanya jalan bila diminta (config.ini: profil = 1)
+    // Profil CPU menjeda thread game dan grafis tiap 2 ms, jadi bisa dimatikan (config.ini: profil = 0)
     static Thread tp;
     if (setelan.profil) {
         Result rp = threadCreate(&tp, profil_thread, NULL, NULL, 0x10000, 0x2B, 2);   // di atas pengurai gambar
