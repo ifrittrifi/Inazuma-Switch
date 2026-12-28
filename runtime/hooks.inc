@@ -164,12 +164,12 @@ extern "C" void __wrap_func_80333C5C(CpuContext *c) {
     bool rusak = false;
     // maju byte demi byte seperti aslinya bila rentangnya bertumpuk (deret berulang)
     auto salin = [&](const uint8_t *p, uint32_t n) {
-        if (n > size_t(dz - d) || p < d0 - tujuan % 0x10000000u || (p >= s0 && n > size_t(sz - p))) { rusak = true; return; }
+        if (n > size_t(dz - d)) { rusak = true; return; }
         if (p + n <= d || d + n <= p) std::memcpy(d, p, n);
         else for (uint32_t i = 0; i < n; i++) d[i] = p[i];
         d += n;
     };
-    const uint8_t *celah = d;
+    const uint8_t *celah = d, *const awal = d0 - (tujuan & 0x0FFFFFFFu);   // awal wilayah RAM tujuan
     while (!rusak && sz - s >= 4) {
         if (d - celah >= 65536) { celah = d; sela(c); }
         const uint32_t k = *s++;
@@ -177,6 +177,7 @@ extern "C" void __wrap_func_80333C5C(CpuContext *c) {
         if (k & 0x80) {
             const uint8_t *p = d - ((k & 0x1F) << 8 | *s++);
             uint32_t n = (k >> 5 & 3) + 4;
+            if (p < awal) { rusak = true; break; }
             salin(p, n);
             for (p += n; !rusak && (*s & 0xE0) == 0x60; p += n) salin(p, n = *s++ & 0x1F);
         } else if (k & 0x40) {
@@ -189,6 +190,7 @@ extern "C" void __wrap_func_80333C5C(CpuContext *c) {
         } else {
             uint32_t n = k & 0x1F;
             if (k & 0x20) n = n << 8 | *s++;
+            if (n > size_t(sz - s)) { rusak = true; break; }
             salin(s, n);
             s += n;
         }
