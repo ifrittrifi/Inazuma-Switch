@@ -32,6 +32,7 @@ enum : uint32_t {
     kPostRetrace = 0x8050DE3C,
     kRetraceQueue = 0x8050DE48,
     kFlushFlag = 0x8050DE68,
+    kHitungLayar = 0x80900364,      // wiiwk + 324, dinaikkan callback retrace, dibaca wiiVintWait
 
     // antrean tidur milik SDK
     kAntreGambar = 0x8050E0A8,      // GXDrawDone

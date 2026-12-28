@@ -23,6 +23,7 @@ TRACE(802AA270, "GXInit")
 ASLI(802ADF40)
 SKIP(802ADF40, "GXCopyDisp", (__real_func_802ADF40(c), gx_flush()))
 SKIP(802ACD40, "GXDrawDone", gambar_selesai(c))
+SKIP(8032E16C, "wiiVintWait", tunggu_layar(c))
 // suara: chip DSP tidak ada, pencampurannya di ax.inc
 SKIP(80288F00, "__OSInitAudioSystem", (void)0)
 SKIP(802A4EB0, "__AI_SRC_INIT", (void)0)
