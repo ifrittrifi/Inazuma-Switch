@@ -5,6 +5,7 @@
 
 // `menganggur`: dipanggil dari loop idle penjadwal, boleh tidur. Selain itu dari sela() di tengah thread yang bekerja.
 static uint64_t g_retraceBerikut;
+static bool g_putarLayar;   // thread yang berjalan menunggu layar dengan berputar (wiiVintWait), tidak lewat antrean VI
 static void antar(CpuContext *c, bool menganggur) {
     static int ticks;
     if (g_antar) return;
@@ -28,7 +29,7 @@ static void antar(CpuContext *c, bool menganggur) {
     if (!menganggur) {
         if (need_audio) suara_frame(c);
         // hanya bila ada yang menunggu layar; kalau tidak, dibiarkan sebagai utang seperti biasa
-        if (now < next || tahan || !MemoryInline::Read32Slow(kRetraceQueue)) { busy = false; return; }
+        if (now < next || tahan || !(g_putarLayar || MemoryInline::Read32Slow(kRetraceQueue))) { busy = false; return; }
     } else if (tahan) {
         if (need_audio) { suara_frame(c); busy = false; return; }
         usleep(100);
@@ -83,4 +84,20 @@ static void sela(CpuContext *c) {
     antar(c, false);
     MemoryInline::Write32Slow(kKonteks, konteks);
     if (MemoryInline::Read32Slow(kRunQueueHint)) { g_sela++; ios_reply(c, kReschedule, 0, 0); }
+}
+
+// wiiVintWait(n): di Wii berputar membaca hitungan layar yang dinaikkan interupsi. Dipakai saat suara harus siap dulu
+// sebelum lanjut (shdVceLoad); thread suara dan pembaca disc berjalan di sela-selanya.
+static void tunggu_layar(CpuContext *c) {
+    int32_t n = std::max<int32_t>(int32_t(c->gpr[3]), 1);
+    for (uint32_t lama = MemoryInline::Read32Slow(kHitungLayar); n > 0;) {
+        if (!boleh_tidur(c)) { host_log("[vi] wiiVintWait dilewati: interupsi mati"); return; }
+        g_putarLayar = true;
+        sela(c);
+        g_putarLayar = false;
+        const uint32_t kini = MemoryInline::Read32Slow(kHitungLayar);
+        if (kini == lama) { usleep(200); continue; }
+        lama = kini;
+        n--;
+    }
 }
