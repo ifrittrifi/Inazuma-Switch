@@ -489,7 +489,9 @@ std::vector<uint32_t> shader_fragment(const GxPipe &p) {
         A[ae >> 22 & 3] = {ja8 ? r.jepit(oa, 0, 1) : r.jepit(oa, -1024 / 255.f, 1023 / 255.f), ja8};
     }
 
-    V rgb = reg_c(0, true), alfa = reg_a(0, true);
+    // yang ke layar adalah hasil tahap terakhir, ke register mana pun ditulis (karavan latihan menulis ke C0)
+    const uint32_t akhir = ntahap ? ntahap - 1 : 0;
+    V rgb = reg_c(ntahap ? f[33 + akhir] >> 22 & 3 : 0, true), alfa = reg_a(ntahap ? f[49 + akhir] >> 22 & 3 : 0, true);
     // uji alfa; yang pasti lolos tidak ditulis agar GPU bisa membuang piksel lebih awal
     const uint32_t o0 = f[98] & 7, o1 = f[98] >> 3 & 7, gab = f[98] >> 6 & 3;
     auto tetap = [](uint32_t o) { return o == 0 ? 0 : o == 7 ? 1 : -1; };
