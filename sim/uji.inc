@@ -9,6 +9,7 @@ extern "C" void __wrap_func_80336A90(CpuContext *c) {   // shdTexOpen(data, nomo
     __real_func_80336A90(c);
 }
 static void uji_minigame(CpuContext *c);
+static void uji_tim(CpuContext *c);
 // kelancaran video, tiap detik: berapa gambar didekode dan ditampilkan, berapa kali pemutar menyisipkan suara hening
 static uint32_t g_vDekode, g_vTampil, g_vGambar, g_vHilang, g_vHening, g_vSuara, g_vPanjang;
 ASLI(8036E160)
@@ -20,7 +21,7 @@ extern "C" void __wrap_func_80346218(CpuContext *c) { __real_func_80346218(c); g
 ASLI(80345964)
 extern "C" void __wrap_func_80345964(CpuContext *c) {   // Movie_Draw
     static uint64_t t;
-    if (static bool sudah; !sudah) { sudah = true; uji_minigame(c); }
+    if (static bool sudah; !sudah) { sudah = true; uji_minigame(c); uji_tim(c); }
     static uint32_t a[7];
     const uint64_t kini = host_us();
     if (g_vDekode != g_vTampil) { g_vHilang += g_vDekode - g_vTampil - 1; g_vTampil = g_vDekode; }
@@ -88,4 +89,29 @@ static void uji_minigame(CpuContext *c) {
     wr32(kTabel, tabel);
     memcpy(ram, simpan.data(), kUkuran);
     host_log("[uji] minigame: %d kasus, %d salah; tanpa cheat %d kasus bernilai terendah", jumlah, salah, kalahAsli);
+}
+
+// cheat unlock_all_teams: tim yang terkunci di save baru harus dinyatakan terbuka oleh fungsi game sendiri
+static int tim_terbuka(CpuContext *c) {
+    int n = 0;
+    for (uint32_t i = 0; i < 24; i++) {
+        const CpuContext awal = *c;
+        c->gpr[3] = rd32(rd32(kGlobal - 23244u) + 7696u + i * 4u);
+        TranslatedFunctionRegistry::FindByAddressPtr(0x800B9E78u)->rawCpuInvoker(c);   // MatchSetting_IsTeamUse
+        n += c->gpr[3] == 1;
+        *c = awal;
+    }
+    return n;
+}
+static void uji_tim(CpuContext *c) {
+    const uint32_t b1 = kSave + 28u + (67u >> 5) * 4u, b2 = kSave + 28u + (73u >> 5) * 4u;   // tim 18 dan 24
+    const uint32_t s1 = rd32(b1), kata = rd32(kTimDipakai);
+    wr32(b1, s1 & ~(1u << (67u & 31u)));
+    const uint32_t s2 = rd32(b2);
+    wr32(b2, s2 & ~(1u << (73u & 31u)));
+    ios_reply(c, 0x800BC204u, 0, 0);                    // MatchSetting_SetSelectTeam, seperti saat save dimuat
+    const int sebelum = tim_terbuka(c);
+    BukaTim();
+    host_log("[uji] tim terbuka: %d dari 24, dengan cheat %d", sebelum, tim_terbuka(c));
+    if (!config().tim) { wr32(b2, s2); wr32(b1, s1); wr32(kTimDipakai, kata); }
 }

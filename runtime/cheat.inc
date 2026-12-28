@@ -156,7 +156,7 @@ bool KarakterSah(uint32_t tabel, uint32_t id) {
 // Tim: bendera save 49 + nomor tim. Game memasangnya setelah tim itu dikalahkan di Caravan (Task_ChkExhibition), lalu
 // menyalin semua bendera ke satu kata yang dibaca menu pilih tim (MatchSetting_SetSelectTeam, MatchSetting_IsTeamUse).
 // Hanya nomor di daftar tim milik game (parameter + 7696, diakhiri 0) yang dibuka.
-constexpr uint32_t kTimDipakai = 0x807B1980u;
+constexpr uint32_t kTimDipakai = 0x807AE880u;     // match_setting + 6528
 
 void BukaTim() {
     const uint32_t param = rd32(kGlobal - 23244u);
