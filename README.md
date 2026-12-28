@@ -30,6 +30,7 @@ Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R
 | `[cheat] regen_lightning_gauge`, `regen_fire_gauge`, `regen_tp` | angka = persen dari maksimum per detik, `false` = mati |
 | `[cheat] unlock_all_character`, `unlock_all_hissatsu`, `unlock_all_teams` | `true` / `false`; permanen hanya bila game di-save |
 | `[cheat] money` | angka 0 sampai 99999999 (ditahan di angka itu), `false` = mati |
+| `[log] profiler` | `0` = mati (bawaan), `1` = catat fungsi terberat ke log; memperlambat game, hanya untuk mencari penyebab lambat |
 
 ## Workflow (semua manual)
 
@@ -49,7 +50,8 @@ Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R
 | `tools/gabung_mod.py` | menyatukan mod Xtreme ke `main.dol`, membuat peta fungsi |
 | `tools/pecah.py` | menyiapkan hasil terjemahan: fungsi dikumpulkan per berkas besar agar saling memanggil langsung |
 | `runtime/hooks.inc`, `alamat.h` | fungsi SDK yang diganti dan alamatnya |
-| `runtime/*.inc` | thread, alarm, layar, suara (AX), disc, IOS, NAND, kontroler, cheat |
+| `runtime/fiber.cpp` | tumpukan tiap thread game dan perpindahannya |
+| `runtime/*.inc` | thread, menunggu gambar/disc, alarm, layar, suara (AX), disc, IOS, NAND, kontroler, cheat |
 | `runtime/gx*` | pengurai perintah GX: vertex, tekstur, register |
 | `runtime/gpu.cpp`, `shader_gx.cpp`, `runtime/shader/` | perender Vulkan (NVK dari [MesaBO2-Switch](https://github.com/ifrittrifi/MesaBO2-Switch)); `shader_gx.cpp` membuat shader sesuai register game; `tools/gen_shaders.py` membuat `shaders.h` |
 | `sim/` | simulasi PC dan uji perender (`gputest.cpp`) |

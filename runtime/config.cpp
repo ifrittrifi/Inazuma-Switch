@@ -18,7 +18,7 @@ const Kunci kDaftar[] = {
     {"cheat", "unlock_all_hissatsu", "false", nullptr},
     {"cheat", "money", "false", "# Angka = jumlah uang (0 sampai 99999999), tanpa titik atau koma. false = mati."},
     {"cheat", "unlock_all_teams", "false", nullptr},
-    {"log", "profil", "1", "# 1 = catat fungsi terberat ke log (sedikit memperlambat game), 0 = mati"},
+    {"log", "profiler", "0", "# 1 = catat fungsi terberat ke log untuk mencari penyebab lambat (memperlambat game), 0 = mati"},
 };
 
 std::string rapi(const std::string &s) {
@@ -52,7 +52,7 @@ Config muat() {
     constexpr size_t N = sizeof kDaftar / sizeof *kDaftar;
     std::string nilai[N], bagian, lama;
     bool ada[N] = {};
-    size_t barisLama = 0, barisLebar = 0;
+    size_t barisLama = 0, barisLebar = 0, barisProfil = 0;
     for (size_t i = 0; i < isi.size(); i++) {
         const std::string b = rapi(isi[i].substr(0, isi[i].find('#')));
         if (b.size() > 2 && b.front() == '[' && b.back() == ']') { bagian = rapi(b.substr(1, b.size() - 2)); continue; }
@@ -61,15 +61,17 @@ Config muat() {
         const std::string k = rapi(b.substr(0, eq)), v = rapi(b.substr(eq + 1));
         if (bagian == "video" && k == "resolution_multiplier") { barisLama = i + 1; lama = v; }
         if (bagian == "video" && k == "widescreen") barisLebar = i + 1;
+        if (k == "profil") barisProfil = i + 1;     // dulu menyala di semua config.ini
         for (size_t n = 0; n < N; n++)
-            if (k == kDaftar[n].nama && (bagian == kDaftar[n].bagian || k == "profil")) { nilai[n] = v; ada[n] = true; }
+            if (k == kDaftar[n].nama && bagian == kDaftar[n].bagian) { nilai[n] = v; ada[n] = true; }
     }
-    bool ubah = pindah || barisLama || barisLebar;
+    bool ubah = pindah || barisLama || barisLebar || barisProfil;
     auto buang = [&](size_t baris) {        // beserta keterangan di atasnya
-        const bool ket = baris >= 2 && isi[baris - 2].find("16:9") != std::string::npos;
+        const bool ket = baris >= 2 && (isi[baris - 2].find("16:9") != std::string::npos || isi[baris - 2].find("fungsi terberat") != std::string::npos);
         isi.erase(isi.begin() + baris - 1 - ket, isi.begin() + baris);
-        if (barisLama > baris) barisLama -= 1 + ket;
+        for (size_t *b : {&barisLama, &barisLebar}) if (*b > baris) *b -= 1 + ket;
     };
+    if (barisProfil) buang(barisProfil);
     if (barisLebar) buang(barisLebar);
     if (barisLama) {
         if (ada[0]) isi.erase(isi.begin() + barisLama - 1);

@@ -3,33 +3,48 @@
 // Disertakan dari guest.cpp.
 #include <unistd.h>
 
-extern "C" void guest_idle_tick(void) {
-    static bool busy;
+// `menganggur`: dipanggil dari loop idle penjadwal, boleh tidur. Selain itu dari sela() di tengah thread yang bekerja.
+static uint64_t g_retraceBerikut;
+static void antar(CpuContext *c, bool menganggur) {
     static int ticks;
-    if (busy) return;
-    busy = true;
-    CpuContext *c = &g_cpu;
-    static uint64_t next;
+    if (g_antar) return;
+    g_antar = true;
+    bool &busy = g_antar;
+    uint64_t &next = g_retraceBerikut;
     alarm_tick(c);
+    if (tunggu_bangunkan(c)) { busy = false; return; }
+    // Selama game menunggu gambar selesai (GXDrawDone), retrace ditahan sebagai utang supaya laju game tidak
+    // terkunci ke kelipatan 60 Hz; thread lain, alarm, dan suara tetap berjalan.
+    const bool tahan = tunggu_gambar();
     // antar callback NAND dulu; bila jadwal retrace belum tiba, tidak perlu menunggu
     int delivered = 0;
     while (delivered < 8 && nand_deliver(c)) delivered++;
-    if (delivered && host_us() < next) { busy = false; return; }
     uint64_t now = host_us();
+    if ((delivered || MemoryInline::Read32Slow(kRunQueueBits)) && now < next) { busy = false; return; }
     // Retrace hanya bisa diantar saat game menunggu. Yang terlambat diantar tanpa tidur dulu (utang maksimal 4).
     static int ax_budget = 12;   // frame suara yang boleh mendahului retrace yang sudah terlambat
     const bool need_audio = ax_ready() && !ai_video() && host_audio_level() < 3200;
     if (!next) next = now;
+    if (!menganggur) {
+        if (need_audio) suara_frame(c);
+        // hanya bila ada yang menunggu layar; kalau tidak, dibiarkan sebagai utang seperti biasa
+        if (now < next || tahan || !MemoryInline::Read32Slow(kRetraceQueue)) { busy = false; return; }
+    } else if (tahan) {
+        if (need_audio) { suara_frame(c); busy = false; return; }
+        usleep(100);
+        busy = false;
+        return;
+    }
     if (now < next) {
         // suara mengikuti pemutarnya: frame AX dibuat selama cadangan belum 100 ms. Satu panggilan
         // hanya satu frame, agar thread suara yang dibangunkan sempat bekerja sebelum frame berikutnya
         if (need_audio) { suara_frame(c); busy = false; return; }
-        const uint64_t until = std::min<uint64_t>(next, now + 500);   // alarm game (jeda antarframe video) diperiksa tiap 0,5 ms
+        const uint64_t until = std::min<uint64_t>(next, now + (g_tunggu.empty() ? 500 : 100));   // alarm game (jeda antarframe video) diperiksa tiap 0,5 ms
         usleep(until - now);
         g_perf[PERF_WAIT] += until - now;
         if (until != next) { busy = false; return; }
     } else {
-        if (need_audio && ax_budget > 0) { ax_budget--; suara_frame(c); busy = false; return; }
+        if (menganggur && need_audio && ax_budget > 0) { ax_budget--; suara_frame(c); busy = false; return; }
         if (now > next + 4 * 16667) next = now - 4 * 16667;
     }
     ax_budget = 12;
@@ -52,4 +67,20 @@ extern "C" void guest_idle_tick(void) {
     if (MemoryInline::Read32Slow(kRunQueueBits)) ticks = 0;
     else if (++ticks == 600) host_log("[vi] semua thread menunggu sesuatu selain layar");
     busy = false;
+}
+extern "C" void guest_idle_tick(void) { antar(&g_cpu, true); }
+
+// Pengganti interupsi di tengah pekerjaan panjang (membongkar data jurus): thread yang lebih penting dibangunkan dan
+// langsung berjalan, seperti di Wii. Dipanggil hanya dari hook, saat interupsi dan penjadwal game aktif.
+static void sela(CpuContext *c) {
+    if (!boleh_tidur(c)) return;
+    static uint64_t terakhir;
+    const uint64_t kini = host_us();
+    if (kini < terakhir + 200) return;
+    terakhir = kini;
+    const uint32_t konteks = MemoryInline::Read32Slow(kKonteks);
+    MemoryInline::Write32Slow(kKonteks, kKonteksIdle);   // SelectThread tidak berpindah selama callback, seperti di dalam interupsi
+    antar(c, false);
+    MemoryInline::Write32Slow(kKonteks, konteks);
+    if (MemoryInline::Read32Slow(kRunQueueHint)) { g_sela++; ios_reply(c, kReschedule, 0, 0); }
 }

@@ -186,7 +186,7 @@ void *worker(void *) {
         g_perf[PERF_DRAW] += host_us() - t0;
         pthread_mutex_lock(&q_lock);
         q_bytes -= chunk.size();
-        q_finished++;
+        __atomic_store_n(&q_finished, q_finished + 1, __ATOMIC_RELEASE);
         pthread_cond_broadcast(&q_done);
         pthread_mutex_unlock(&q_lock);
     }
@@ -244,6 +244,8 @@ extern "C" void gx_write(const uint8_t *data, uint32_t len) {
     }
 }
 extern "C" void gx_flush(void) { submit(); }
+extern "C" uint64_t gx_kirim(void) { submit(); return q_sent; }
+extern "C" int gx_sudah(uint64_t kiriman) { return __atomic_load_n(&q_finished, __ATOMIC_ACQUIRE) >= kiriman; }
 // GXDrawDone: game menunggu di sini lalu memakai ulang matriks dan vertex frame ini, jadi pengurai harus selesai.
 extern "C" void gx_draw_done(void) {
     submit();

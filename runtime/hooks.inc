@@ -14,7 +14,7 @@ extern "C" void __wrap_func_80289B60(CpuContext *c) { thread_load_context(c); }
 ASLI(80295C30)
 SKIP(80295C30, "DVDOpen", (host_log("[dvd] open \"%s\"", guest_str(c->gpr[3]).c_str()), __real_func_80295C30(c)))
 SKIP(80295EA0, "DVDReadAsyncPrio", dvd_read_async(c))
-SKIP(80295F90, "DVDReadPrio", c->gpr[3] = dvd_read(c->gpr[3], c->gpr[4], c->gpr[5], c->gpr[6]))
+SKIP(80295F90, "DVDReadPrio", c->gpr[3] = dvd_read_tidur(c, c->gpr[3], c->gpr[4], c->gpr[5], c->gpr[6]))
 SKIP(8029A3D0, "DVDGetDriveStatus", c->gpr[3] = 0)
 SKIP(8029A840, "DVDCancel", c->gpr[3] = 0)
 SKIP(8029A4D0, "DVDCancelAsync", (ios_reply(c, c->gpr[4], 0, c->gpr[3]), c->gpr[3] = 1))
@@ -22,7 +22,7 @@ SKIP(8029A4D0, "DVDCancelAsync", (ios_reply(c, c->gpr[4], 0, c->gpr[3]), c->gpr[
 TRACE(802AA270, "GXInit")
 ASLI(802ADF40)
 SKIP(802ADF40, "GXCopyDisp", (__real_func_802ADF40(c), gx_flush()))
-SKIP(802ACD40, "GXDrawDone", gx_draw_done())
+SKIP(802ACD40, "GXDrawDone", gambar_selesai(c))
 // suara: chip DSP tidak ada, pencampurannya di ax.inc
 SKIP(80288F00, "__OSInitAudioSystem", (void)0)
 SKIP(802A4EB0, "__AI_SRC_INIT", (void)0)
@@ -149,4 +149,55 @@ extern "C" void __wrap_func_80333BB4(CpuContext *c) {
         }
     }
     __real_func_80333BB4(c);
+}
+
+// shdUnpack(sumber, tujuan): pembongkar data game. Versi hasil rekompilasi memeriksa alamat di setiap byte dan menahan
+// seluruh game sampai selesai; yang ini bekerja langsung di RAM dan memberi celah tiap 64 KB.
+ASLI(80333C5C)
+extern "C" void __wrap_func_80333C5C(CpuContext *c) {
+    auto ujung = [](uint32_t a) { return a >= 0x80000000u && a < 0x81800000u ? 0x81800000u : a >= 0x90000000u && a < 0x94000000u ? 0x94000000u : 0u; };
+    const uint32_t asal = c->gpr[3], tujuan = c->gpr[4], ujungAsal = ujung(asal), ujungTujuan = ujung(tujuan);
+    if (!ujungAsal || !ujungTujuan) { __real_func_80333C5C(c); return; }
+    const uint8_t *const s0 = guest_ptr(asal, 1), *s = s0, *const sz = s0 + (ujungAsal - asal);
+    uint8_t *const d0 = const_cast<uint8_t *>(guest_ptr(tujuan, 1)), *d = d0, *const dz = d0 + (ujungTujuan - tujuan);
+    if (s[0] == 0xFC && s[1] == 0xAA && s[2] == 0x55 && s[3] == 0xA7) s += 12;
+    bool rusak = false;
+    // maju byte demi byte seperti aslinya bila rentangnya bertumpuk (deret berulang)
+    auto salin = [&](const uint8_t *p, uint32_t n) {
+        if (n > size_t(dz - d) || p < d0 - tujuan % 0x10000000u || (p >= s0 && n > size_t(sz - p))) { rusak = true; return; }
+        if (p + n <= d || d + n <= p) std::memcpy(d, p, n);
+        else for (uint32_t i = 0; i < n; i++) d[i] = p[i];
+        d += n;
+    };
+    const uint8_t *celah = d;
+    while (!rusak && sz - s >= 4) {
+        if (d - celah >= 65536) { celah = d; sela(c); }
+        const uint32_t k = *s++;
+        if (!k) break;
+        if (k & 0x80) {
+            const uint8_t *p = d - ((k & 0x1F) << 8 | *s++);
+            uint32_t n = (k >> 5 & 3) + 4;
+            salin(p, n);
+            for (p += n; !rusak && (*s & 0xE0) == 0x60; p += n) salin(p, n = *s++ & 0x1F);
+        } else if (k & 0x40) {
+            uint32_t n = k & 0x0F;
+            if (k & 0x10) n = n << 8 | *s++;
+            n += 4;
+            if (n > size_t(dz - d)) { rusak = true; break; }
+            std::memset(d, *s++, n);
+            d += n;
+        } else {
+            uint32_t n = k & 0x1F;
+            if (k & 0x20) n = n << 8 | *s++;
+            salin(s, n);
+            s += n;
+        }
+    }
+    if (rusak) host_log("[galat] data terkompresi rusak di 0x%08X", asal);
+    const uint32_t akhirAsal = asal + uint32_t(s - s0), akhirTujuan = tujuan + uint32_t(d - d0);
+    MemoryInline::Write32Slow(0x8050E410u, akhirAsal);
+    MemoryInline::Write32Slow(0x8050E414u, akhirTujuan);
+    MemoryInline::Write32Slow(0x8050E418u, akhirTujuan - tujuan);
+    c->gpr[3] = akhirAsal;
+    c->gpr[4] = akhirTujuan;
 }

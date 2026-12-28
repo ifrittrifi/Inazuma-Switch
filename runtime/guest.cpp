@@ -100,6 +100,7 @@ extern "C" void GX_HLE_FIFO_WriteBurst(const uint8_t *d, uint32_t n) { gx_write(
 
 static void thread_chain(const char *who, uint32_t context, uint32_t sp);   // threads.inc
 static void ax_report();                                                     // ax.inc
+static void thread_status();                                                 // tunggu.inc
 
 extern "C" void guest_status(void) {
     // retrace hanya maju bila game menganggur: kalau diam, catat di mana kode game berputar
@@ -121,6 +122,7 @@ extern "C" void guest_status(void) {
              (unsigned long long)(g_perf[PERF_SHOW] / 1000), (unsigned long long)(g_perf[PERF_DISC] / 1000),
              (unsigned long long)(g_perf[PERF_WAIT] / 1000), (unsigned long long)(g_perf[PERF_GXWAIT] / 1000),
              (unsigned long long)(g_perf[PERF_GPU] / 1000), (unsigned long long)(gx_tunggu_layar() / 1000));
+    thread_status();
     ax_report();
     guest_mmio_status();
 }
@@ -151,6 +153,7 @@ extern "C" uint32_t svcSetThreadCoreMask(uint32_t handle, int32_t core, uint32_t
 #endif
 #include "dvd.inc"
 #include "threads.inc"
+#include "tunggu.inc"
 #include "ax.inc"
 #include "alarm.inc"
 #include "pad.inc"

@@ -12,6 +12,13 @@ enum : uint32_t {
     kRunQueueBits = 0x8050DC50,
     kPemanggilSaveContext = 0x80290A50,   // alamat kembali OSSaveContext di dalam SelectThread
     kOSWakeupThread = 0x80291790,
+    kOSSleepThread = 0x802916A0,
+    kReschedule = 0x80290B80,       // __OSReschedule
+    kRunQueueHint = 0x8050DC4C,
+    kKunciJadwal = 0x8050DC48,      // hitungan OSDisableScheduler
+    kKonteks = 0x800000D4,          // OSCurrentContext
+    kThreadKini = 0x800000E4,       // OSCurrentThread
+    kKonteksIdle = 0x808989B0,      // IdleContext milik SelectThread
 
     // alarm
     kAlarmQueue = 0x8050DBD0,       // head, tail
@@ -25,6 +32,11 @@ enum : uint32_t {
     kPostRetrace = 0x8050DE3C,
     kRetraceQueue = 0x8050DE48,
     kFlushFlag = 0x8050DE68,
+
+    // antrean tidur milik SDK
+    kAntreGambar = 0x8050E0A8,      // GXDrawDone
+    kAntreDisc = 0x8050DCC8,        // DVDReadPrio
+    kMuatSelesai = 0x8032EB6C,      // dvd_callback pemuat data game, hanya mencatat hasil
 
     // suara
     kAXSiap = 0x8050DF00,
