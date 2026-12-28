@@ -11,6 +11,7 @@ extern "C" void __wrap_func_80336A90(CpuContext *c) {   // shdTexOpen(data, nomo
 static void uji_minigame(CpuContext *c);
 static void uji_tim(CpuContext *c);
 static void uji_jurus(CpuContext *c);
+static void uji_toko_ikatan(CpuContext *c);
 // kelancaran video, tiap detik: berapa gambar didekode dan ditampilkan, berapa kali pemutar menyisipkan suara hening
 static uint32_t g_vDekode, g_vTampil, g_vGambar, g_vHilang, g_vHening, g_vSuara, g_vPanjang;
 ASLI(8036E160)
@@ -22,7 +23,7 @@ extern "C" void __wrap_func_80346218(CpuContext *c) { __real_func_80346218(c); g
 ASLI(80345964)
 extern "C" void __wrap_func_80345964(CpuContext *c) {   // Movie_Draw
     static uint64_t t;
-    if (static bool sudah; !sudah) { sudah = true; uji_minigame(c); uji_tim(c); uji_jurus(c); }
+    if (static bool sudah; !sudah) { sudah = true; uji_minigame(c); uji_tim(c); uji_jurus(c); uji_toko_ikatan(c); }
     static uint32_t a[7];
     const uint64_t kini = host_us();
     if (g_vDekode != g_vTampil) { g_vHilang += g_vDekode - g_vTampil - 1; g_vTampil = g_vDekode; }
@@ -180,4 +181,73 @@ static void uji_jurus(CpuContext *c) {
     for (uint32_t id = 0; id < 412; id++) wr32(kSave + 0x10000u - 21132u + id * 60u, bendera[id]);
     memcpy(ram, simpan.data(), kUkuran);
     memcpy(save, simpanSave.data(), simpanSave.size());
+}
+
+// cheat unlock_all_item_shop dan max_all_bond, dinilai oleh fungsi game sendiri. Memori dikembalikan sesudahnya.
+static void uji_toko_ikatan(CpuContext *c) {
+    auto panggil = [&](uint32_t f, uint32_t a, uint32_t b = 0, uint32_t d = 0) {
+        const CpuContext awal = *c;
+        c->gpr[3] = a; c->gpr[4] = b; c->gpr[5] = d; c->gpr[6] = 0; c->gpr[7] = 0;
+        TranslatedFunctionRegistry::FindByAddressPtr(f)->rawCpuInvoker(c);
+        const uint32_t r = c->gpr[3];
+        *c = awal;
+        return r;
+    };
+    const uint32_t data = rd32(kGlobal - 17464u), daftar = data ? rd32(data + 20u) : 0, jumlah = data ? rd32(data + 24u) : 0;
+    host_log("[uji] toko: data 0x%08X daftar 0x%08X jumlah %u", data, daftar, jumlah);
+    if (!daftar || jumlah > 200) return;
+    constexpr uint32_t kKerja = 0x80894620u, kObjek = 0x81000000u;
+    struct Simpan { uint8_t *p; std::vector<uint8_t> isi; };
+    std::vector<Simpan> simpan;
+    for (auto [a, n] : {std::pair<uint32_t, uint32_t>{kKerja, 64}, {kObjek, 2048}, {daftar, jumlah * 28u}, {kSave, 427328u}}) {
+        uint8_t *p = const_cast<uint8_t *>(guest_ptr(a, n));
+        simpan.push_back({p, std::vector<uint8_t>(p, p + n)});
+    }
+    wr32(kKerja + 52u, jumlah); wr32(kKerja + 56u, daftar);
+    for (uint32_t i = 0; i < jumlah; i++) {
+        const uint32_t e = daftar + i * 28u;
+        host_log("[uji] toko %u: jenis %d nomor %d harga %d batas %d syarat %d/%d %d/%d", i, int16_t(rd16(e)), int16_t(rd16(e + 2)), int16_t(rd16(e + 16)),
+                 int16_t(rd16(e + 18)), int16_t(rd16(e + 20)), int16_t(rd16(e + 22)), int16_t(rd16(e + 24)), int16_t(rd16(e + 26)));
+    }
+    auto hitung = [&](const char *kapan) {
+        wr32(kObjek + 164u, kObjek + 1024u);
+        panggil(0x801ED418u, kObjek);                       // _ListRenew: daftar yang tampil
+        int beli = 0;
+        for (uint32_t i = 0; i < jumlah; i++) {
+            const uint32_t e = daftar + i * 28u;
+            beli += panggil(rd16(e) == 0 ? 0x80042E94u : 0x800430ACu, uint32_t(int32_t(int16_t(rd16(e + 2)))), 0);
+        }
+        host_log("[uji] toko %s: tampil %d, boleh dibeli %d, dari %u", kapan, rd16(kObjek + 152u), beli, jumlah);
+    };
+    for (uint32_t n = 1771; n < 1803; n++) { const uint32_t a = kSave + 28u + (n >> 5) * 4u; wr32(a, rd32(a) & ~(1u << (n & 31u))); }
+    for (uint32_t n = 1837; n < 1881; n++) { const uint32_t a = kSave + 28u + (n >> 5) * 4u; wr32(a, rd32(a) & ~(1u << (n & 31u))); }
+    hitung("tanpa cheat");
+    if (config().toko) BukaToko();
+    hitung("dengan cheat");
+
+    const uint32_t tabel = rd32(kGlobal - 23212u);
+    auto ikatan = [&](const char *kapan) {
+        int maks = 0, pasangan = 0, lain = 0;
+        for (uint32_t a = 1; a < 412; a++) for (uint32_t b = 1; b < a; b++) {
+            const int v = int16_t(rd16(panggil(0x80042368u, a, b)));
+            if (KarakterSah(tabel, a) && KarakterSah(tabel, b)) { pasangan++; maks += v == 100; }
+            else lain += v == 100;
+        }
+        host_log("[uji] ikatan %s: %d dari %d pasangan bernilai 100, di luar itu %d", kapan, maks, pasangan, lain);
+    };
+    for (uint32_t i = 0; i < 85077u; i++) wr32(kSave + 0x10000u + 3588u + i * 4u, 0);
+    panggil(0x800423B8u, 1, 2, 7000);                       // Savedata_AddKizuna milik game: apa hasilnya bila pengalaman penuh
+    const uint32_t k = panggil(0x80042368u, 1, 2);
+    host_log("[uji] ikatan lewat game: nilai %d pengalaman %d", int16_t(rd16(k)), int16_t(rd16(k + 2)));
+    wr32(k, 0);
+    ikatan("tanpa cheat");
+    const uint64_t t0 = host_us();
+    int putaran = 0;
+    for (; config().ikatan && putaran < 13; putaran++) MaksIkatan(tabel);
+    const uint64_t t1 = host_us();
+    ikatan("dengan cheat");
+    const uint64_t t2 = host_us();
+    for (int i = 0; config().ikatan && i < 13; i++) MaksIkatan(tabel);
+    host_log("[uji] ikatan: %d putaran %llu us, sesudah penuh %llu us", putaran, (unsigned long long)(t1 - t0), (unsigned long long)(host_us() - t2));
+    for (const Simpan &s : simpan) memcpy(s.p, s.isi.data(), s.isi.size());
 }

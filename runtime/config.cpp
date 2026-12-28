@@ -19,6 +19,8 @@ const Kunci kDaftar[] = {
     {"cheat", "money", "false", "# Angka = jumlah uang (0 sampai 99999999), tanpa titik atau koma. false = mati."},
     {"cheat", "unlock_all_teams", "false", nullptr},
     {"cheat", "auto_win_minigame", "false", "# true = selalu menang di semua minigame, apa pun hasil permainannya."},
+    {"cheat", "unlock_all_item_shop", "false", "# true = semua barang di toko bisa dibeli (uang tetap terpakai). Menjadi permanen setelah game di-save."},
+    {"cheat", "max_all_bond", "false", "# true = ikatan semua karakter 100. Menjadi permanen setelah game di-save."},
     {"log", "profiler", "0", "# 1 = catat fungsi terberat ke log untuk mencari penyebab lambat (memperlambat game), 0 = mati"},
 };
 
@@ -114,9 +116,11 @@ Config muat() {
     c.uang = uang(nilai[6]);
     c.tim = nilai[7] == "true";
     c.minigame = nilai[8] == "true";
-    c.profil = nilai[9] == "true" || nilai[9] == "1";
-    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d tim=%d uang=%lld minigame=%d profil=%d", c.resolusi,
-             c.petir, c.api, c.tp, c.karakter, c.jurus, c.tim, (long long)c.uang, c.minigame, c.profil);
+    c.toko = nilai[9] == "true";
+    c.ikatan = nilai[10] == "true";
+    c.profil = nilai[11] == "true" || nilai[11] == "1";
+    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d tim=%d uang=%lld minigame=%d toko=%d ikatan=%d profil=%d", c.resolusi,
+             c.petir, c.api, c.tp, c.karakter, c.jurus, c.tim, (long long)c.uang, c.minigame, c.toko, c.ikatan, c.profil);
     return c;
 }
 }  // namespace

@@ -1,5 +1,5 @@
 // Cheat dari config.ini. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
-// MI_calTensionGauge, set_score (MAPCLS_MINIGAME_001-009), tkResultExe, res_cal_rank, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, GetMiximaxData, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
+// MI_calTensionGauge, set_score (MAPCLS_MINIGAME_001-009), tkResultExe, res_cal_rank, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, GetMiximaxData, _ListRenew__16ClubroomMenuItem, Savedata_getPlayeData_KizunaData, Savedata_AddKizuna, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
 //   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
 // Disertakan dari guest.cpp.
 namespace {
@@ -203,6 +203,76 @@ void BukaTim() {
     }
 }
 
+// Toko: tiap baris (28 byte) punya jenis (0 barang, 1 seragam), nomor, lalu dua syarat {jenis, nilai} di +20 (muncul di
+// daftar) dan +24 (boleh dibeli). Syarat jenis 0 = bendera "tersedia" sebuah barang, 1 = bendera cerita, selain itu selalu
+// terpenuhi. Bendera milik barangnya dipasang seperti yang dilakukan toko sendiri. Syarat yang menunjuk ke hal lain diubah di
+// tabel di memori saja, supaya kemajuan cerita di save tidak ikut berubah.
+constexpr uint32_t kTabelSeragam = 0x804989A0u;   // {tim, seragam, ..} x s32, diakhiri tim 0
+
+void BukaToko() {
+    const uint32_t data = rd32(kGlobal - 17464u);
+    if (data == 0) {
+        return;
+    }
+    const uint32_t daftar = rd32(data + 20u), jumlah = std::min(rd32(data + 24u), 200u);
+    int baru = 0;
+    for (uint32_t i = 0; daftar != 0 && i < jumlah; ++i) {
+        const uint32_t e = daftar + i * 28u;
+        const int32_t jenis = static_cast<int16_t>(rd16(e)), id = static_cast<int16_t>(rd16(e + 2u));
+        if (jenis == 0) {
+            if (id >= 0 && id < 32) baru += Pasang(1771u + static_cast<uint32_t>(id));
+        } else {
+            for (uint32_t t = kTabelSeragam; id > 0 && static_cast<int32_t>(rd32(t)) > 0; t += 12u) {
+                if (static_cast<int32_t>(rd32(t)) != id) continue;
+                const int32_t seragam = static_cast<int32_t>(rd32(t + 4u));
+                if (seragam >= 0 && seragam < 44) baru += Pasang(1837u + static_cast<uint32_t>(seragam));
+                break;
+            }
+        }
+        for (const uint32_t syarat : {e + 20u, e + 24u}) {
+            const int32_t macam = static_cast<int16_t>(rd16(syarat)), nilai = static_cast<int16_t>(rd16(syarat + 2u));
+            if (macam == 1 || (macam == 0 && nilai >= 0 && nilai != id)) {
+                wr16(syarat, 2);
+                ++baru;
+            }
+        }
+    }
+    if (baru != 0) {
+        host_log("[cheat] toko: %d kunci dibuka dari %u barang", baru, jumlah);
+    }
+}
+
+// Ikatan (kizuna): segitiga {s16 nilai, s16 pengalaman} per pasangan karakter. Nilai tertinggi 100, dan game berhenti
+// menambah di sana; pengalaman paling banyak 7000. Dikerjakan sebagian tiap layar karena ada 66 ribu pasangan.
+void MaksIkatan(uint32_t tabel) {
+    constexpr uint32_t kIkatan = kSave + 0x10000u + 3588u, kBaris = 32u;
+    static bool sah[412];
+    static uint32_t baris;
+    static int baru;
+    if (tabel == 0) {
+        return;
+    }
+    if (baris == 0) {
+        for (uint32_t id = 1; id < 412; ++id) sah[id] = KarakterSah(tabel, id);
+    }
+    for (uint32_t n = 0; n < kBaris && baris < 412; ++n, ++baris) {
+        if (!sah[baris]) continue;
+        uint8_t* p = const_cast<uint8_t*>(guest_ptr(kIkatan + baris * (baris + 1u) / 2u * 4u, baris * 4u));
+        for (uint32_t id = 1; p != nullptr && id < baris; ++id) {
+            uint8_t* k = p + id * 4u;
+            if (!sah[id] || static_cast<int16_t>(k[0] << 8 | k[1]) >= 100) continue;
+            k[0] = 0; k[1] = 100;
+            k[2] = 7000 >> 8; k[3] = 7000 & 0xFF;
+            ++baru;
+        }
+    }
+    if (baris >= 412) {
+        if (baru != 0) host_log("[cheat] ikatan %d pasangan dimaksimalkan", baru);
+        baris = 0;
+        baru = 0;
+    }
+}
+
 void IsiSave(const Config& s) {
     if (rd32(kSave + 4u) != kUkuranSave) {
         return;
@@ -229,6 +299,12 @@ void IsiSave(const Config& s) {
     }
     if (s.jurus) {
         BukaMixiMax();
+    }
+    if (s.toko) {
+        BukaToko();
+    }
+    if (s.ikatan) {
+        MaksIkatan(tabel);
     }
 }
 
@@ -284,7 +360,7 @@ void cheat_tick() {
     const Config& s = config();
     const uint64_t kini = host_us(), selang = std::min<uint64_t>(kini - terakhir, 250000);
     terakhir = kini;
-    if (s.karakter || s.jurus || s.tim || s.uang >= 0) {
+    if (s.karakter || s.jurus || s.tim || s.toko || s.ikatan || s.uang >= 0) {
         IsiSave(s);
     }
     if (s.petir <= 0 && s.api <= 0 && s.tp <= 0) {
