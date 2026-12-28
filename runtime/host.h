@@ -32,6 +32,8 @@ void gx_write(const uint8_t *data, uint32_t len);         /* byte FIFO, urutan b
 /* pengurai berjalan di inti CPU sendiri: gx_flush menyerahkan sisa byte, gx_draw_done menunggu GPU tiruan */
 void gx_flush(void);
 void gx_draw_done(void);
+uint64_t gx_kirim(void);                                  /* serahkan sisa byte; hasilnya untuk gx_sudah */
+int gx_sudah(uint64_t kiriman);                           /* 1 bila semua sampai kiriman itu selesai diurai */
 typedef struct {
     uint64_t bytes, draws, vertices, xf_loads, bp_loads, cp_loads, display_lists, frames, errors;
     uint32_t clear_rgba;                                  /* 0xRRGGBBAA dari BP 0x4F/0x50 */

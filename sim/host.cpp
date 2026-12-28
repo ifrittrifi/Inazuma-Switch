@@ -5,6 +5,7 @@
 //   wait MS | press TOMBOL MS | potret NAMA.ppm | poke ALAMAT KATA | quit
 //   until H L DETIK TOMBOL     tekan berulang sampai adegan H/L (L -1: apa saja; TOMBOL -: tanpa tombol)
 //   tugas FUNGSI DETIK TOMBOL  tekan berulang sampai layar menu menjalankan fungsi itu
+//   layar MS                  layar mengambil gambar baru paling cepat tiap MS (meniru vsync/GPU yang lambat)
 //   belok H L H2 L2 [ALAMAT KATA]  begitu game meminta adegan H/L, ganti tujuannya
 #include "alamat.h"
 #include "config.h"
@@ -73,7 +74,9 @@ static void muat_ganti(const std::string &files) {
         g_ganti[std::string("/") + name][o] = {uint64_t(z), uint64_t(a < 0 ? 0 : a), uint64_t(n), a < 0};
     fclose(h);
 }
-void sim_ganti(const char *path, FILE *f, uint64_t at, uint8_t *buf, uint32_t size) {
+void sim_ganti(const char *path, FILE *f, uint64_t at, uint8_t *buf, uint32_t size) {   // dari thread guest dan thread pembaca disc
+    static pthread_mutex_t kunci = PTHREAD_MUTEX_INITIALIZER;
+    struct Kunci { Kunci() { pthread_mutex_lock(&kunci); } ~Kunci() { pthread_mutex_unlock(&kunci); } } jaga;
     const auto t = g_ganti.find(path);
     if (t == g_ganti.end() || !f) return;
     auto e = t->second.upper_bound(at);
@@ -96,7 +99,7 @@ void sim_ganti(const char *path, FILE *f, uint64_t at, uint8_t *buf, uint32_t si
 }
 
 // ---- skrip tombol ----
-static volatile uint32_t g_tombol;
+static volatile uint32_t g_tombol, g_jedaLayar;
 static pthread_mutex_t g_potretLock = PTHREAD_MUTEX_INITIALIZER;
 static std::string g_potret;        // nama berkas yang diminta
 static volatile sig_atomic_t g_done;
@@ -145,6 +148,7 @@ static void *skrip_thread(void *path) {
         Belok x{};
         if (sscanf(b, " press %99s %ld", w, &a) == 2) ketuk(w, a, 60);
         else if (sscanf(b, " wait %ld", &a) == 1) ms(a);
+        else if (sscanf(b, " layar %ld", &a) == 1) g_jedaLayar = uint32_t(a);
         else if (strstr(b, "tanpajurus")) g_tanpaJurus = true;
         else if (sscanf(b, " tahan %lx %lx %ld", &a, &c, &d) == 3)     // tulis kata berulang selama d ms
             for (const uint64_t habis = host_us() + uint64_t(d) * 1000; host_us() < habis; ms(5)) poke(uint32_t(a), uint32_t(c));
@@ -275,7 +279,9 @@ int main(int argc, char **argv) {
             lalu = retrace;
             if (diam >= 3) { host_log("[sim] macet, dihentikan"); usleep(300000); break; }
         }
-        if (!gx_take_frame(fr)) { usleep(1000); continue; }
+        static uint64_t ambilLagi;
+        if (host_us() < ambilLagi || !gx_take_frame(fr)) { usleep(1000); continue; }
+        ambilLagi = host_us() + g_jedaLayar * 1000;
         frame++;
         if (gambar) { gpu_catat_shader(fr); if (frame % 300 == 0) gpu_simpan_shader(); }
         pthread_mutex_lock(&g_potretLock); const std::string nama = g_potret; pthread_mutex_unlock(&g_potretLock);

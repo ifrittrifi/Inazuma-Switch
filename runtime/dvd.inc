@@ -127,64 +127,66 @@ static void dvd_terakhir() {
         host_log("[galat] baca %s offset=0x%X len=0x%X -> 0x%08X", b.path.c_str(), b.offset, b.len, b.dst);
     }
 }
-// baca `len` byte dari file yang diwakili DVDFileInfo ke memori guest
-static uint32_t dvd_read(uint32_t info, uint32_t dst, uint32_t len, uint32_t offset) {
-    const uint32_t start = MemoryInline::Read32Slow(info + 0x30);
-    MemoryInline::Write32Slow(info + 0x0C, 0);      // state = selesai
-    for (const DiscFile &e : g_disc) {
-        if (e.start != start) continue;
-        static int n;
-        g_bacaan[g_nbacaan++ % 24] = {e.path, offset, len, dst};
-#ifndef __SWITCH__   // hanya simulasi: di Switch ratusan baris ini memperlambat pemuatan
-        if (n++ < 400) host_log("[dvd] baca %s offset=0x%X len=0x%X -> 0x%08X", e.path.c_str(), offset, len, dst);
-#endif
-        if (e.path.compare(0, 7, "/movie/") == 0) {
-            const uint64_t t0 = host_us();
-            if (uint8_t *ram = const_cast<uint8_t *>(guest_ptr(dst, len)); ram && video_baca(g_gameDir + e.path, offset, ram, len)) {
-                g_perf[PERF_DISC] += host_us() - t0;
-                return len;
-            }
-        }
-        // file dibiarkan terbuka: membuka ulang di SD lambat, dan musik membaca potongan terus-menerus
-        static std::vector<std::pair<uint32_t, FILE *>> open;
-        FILE *f = nullptr;
-        for (auto &o : open)
-            if (o.first == start) f = o.second;
-        if (!f && (f = std::fopen((g_gameDir + e.path).c_str(), "rb"))) {
-            if (open.size() >= 8) { std::fclose(open.front().second); open.erase(open.begin()); }
-            open.push_back({start, f});
-        }
-        if (!f) host_log("[dvd] file tidak ada: %s (diisi nol)", e.path.c_str());
-        else std::fseek(f, offset, SEEK_SET);
-        const uint64_t t0 = host_us();
-        // dibaca per potongan besar lalu disalin sekaligus: menyalin byte demi byte membuat loading tersendat
-        static uint8_t buf[256 * 1024];
-        uint8_t *ram = const_cast<uint8_t *>(guest_ptr(dst, len));   // NULL bila tujuan bukan RAM utuh
-        for (uint32_t done = 0; done < len;) {
-            const uint32_t want = std::min<uint32_t>(sizeof buf, len - done);
-            const size_t got = f ? std::fread(buf, 1, want, f) : 0;
-            std::memset(buf + got, 0, want - got);
-#ifndef __SWITCH__
-            sim_ganti(e.path.c_str(), f, offset + done, buf, want);   // data uji yang tidak lengkap
-#endif
-            if (ram) std::memcpy(ram + done, buf, want);
-            else for (uint32_t i = 0; i < want; i++) MemoryInline::Write8Slow(dst + done + i, buf[i]);
-            done += want;
-        }
-        const uint64_t lama = host_us() - t0;
-        static int lambat;
-        if (lama > 100000 && lambat++ < 200) host_log("[dvd] lambat %llu ms untuk %u KB dari %s", (unsigned long long)(lama / 1000), len >> 10, e.path.c_str());
-        g_perf[PERF_DISC] += lama;
-        return len;
-    }
+typedef std::vector<std::pair<uint32_t, FILE *>> DiscBuka;   // satu untuk tiap thread host yang membaca
+static const DiscFile *disc_cari(uint32_t start) {
+    for (const DiscFile &e : g_disc) if (e.start == start) return &e;
     host_log("[dvd] tidak ada file dengan awal 0x%08X", start);
-    return 0xFFFFFFFFu;
+    return nullptr;
 }
-// Di Wii, callback pembacaan datang lewat interupsi, belakangan. Di sini dipanggil seketika: game dan NW4R memeriksa
-// keadaan DVDCommandBlock atau berputar menunggunya tanpa memberi celah lain.
-static void dvd_read_async(CpuContext *c) {
-    const uint32_t info = c->gpr[3], cb = c->gpr[7];
-    const uint32_t result = dvd_read(info, c->gpr[4], c->gpr[5], c->gpr[6]);
-    ios_reply(c, cb, result, info);
-    c->gpr[3] = 1;
+static bool disc_video(const DiscFile &e) { return e.path.compare(0, 7, "/movie/") == 0; }
+static void disc_catat(const DiscFile &e, uint32_t info, uint32_t dst, uint32_t len, uint32_t offset) {
+    MemoryInline::Write32Slow(info + 0x0C, 0);      // state = selesai
+    g_bacaan[g_nbacaan++ % 24] = {e.path, offset, len, dst};
+#ifndef __SWITCH__   // hanya simulasi: di Switch ratusan baris ini memperlambat pemuatan
+    static int n;
+    if (n++ < 400) host_log("[dvd] baca %s offset=0x%X len=0x%X -> 0x%08X", e.path.c_str(), offset, len, dst);
+#endif
+}
+// baca ke `ram`, atau ke alamat guest `dst` bila tujuannya bukan RAM utuh (ram = NULL)
+static void disc_isi(DiscBuka &open, const DiscFile &e, uint8_t *ram, uint32_t dst, uint32_t len, uint32_t offset) {
+    // file dibiarkan terbuka: membuka ulang di SD lambat, dan musik membaca potongan terus-menerus
+    FILE *f = nullptr;
+    for (auto &o : open)
+        if (o.first == e.start) f = o.second;
+    if (!f && (f = std::fopen((g_gameDir + e.path).c_str(), "rb"))) {
+        if (open.size() >= 8) { std::fclose(open.front().second); open.erase(open.begin()); }
+        open.push_back({e.start, f});
+    }
+    if (!f) host_log("[dvd] file tidak ada: %s (diisi nol)", e.path.c_str());
+    else std::fseek(f, offset, SEEK_SET);
+    const uint64_t t0 = host_us();
+    // dibaca per potongan besar lalu disalin sekaligus: menyalin byte demi byte membuat loading tersendat
+    constexpr uint32_t kPotong = 256 * 1024;
+    std::vector<uint8_t> buf(std::min(len, kPotong));
+    for (uint32_t done = 0; done < len;) {
+        const uint32_t want = std::min(kPotong, len - done);
+        const size_t got = f ? std::fread(buf.data(), 1, want, f) : 0;
+        std::memset(buf.data() + got, 0, want - got);
+#ifndef __SWITCH__
+        sim_ganti(e.path.c_str(), f, offset + done, buf.data(), want);   // data uji yang tidak lengkap
+#endif
+        if (ram) std::memcpy(ram + done, buf.data(), want);
+        else for (uint32_t i = 0; i < want; i++) MemoryInline::Write8Slow(dst + done + i, buf[i]);
+        done += want;
+    }
+    const uint64_t lama = host_us() - t0;
+    static int lambat;
+    if (lama > 100000 && lambat++ < 200) host_log("[dvd] lambat %llu ms untuk %u KB dari %s", (unsigned long long)(lama / 1000), len >> 10, e.path.c_str());
+    __atomic_fetch_add(&g_perf[PERF_DISC], lama, __ATOMIC_RELAXED);
+}
+// baca `len` byte dari file yang diwakili DVDFileInfo ke memori guest; seluruh game menunggu
+static uint32_t dvd_read(uint32_t info, uint32_t dst, uint32_t len, uint32_t offset) {
+    const DiscFile *e = disc_cari(MemoryInline::Read32Slow(info + 0x30));
+    if (!e) { MemoryInline::Write32Slow(info + 0x0C, 0); return 0xFFFFFFFFu; }
+    disc_catat(*e, info, dst, len, offset);
+    uint8_t *ram = const_cast<uint8_t *>(guest_ptr(dst, len));
+    if (disc_video(*e) && ram) {
+        const uint64_t t0 = host_us();
+        const bool ok = video_baca(g_gameDir + e->path, offset, ram, len);
+        __atomic_fetch_add(&g_perf[PERF_DISC], host_us() - t0, __ATOMIC_RELAXED);
+        if (ok) return len;
+    }
+    static DiscBuka buka;
+    disc_isi(buka, *e, ram, dst, len, offset);
+    return len;
 }
