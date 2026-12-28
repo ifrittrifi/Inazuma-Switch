@@ -10,6 +10,7 @@ extern "C" void __wrap_func_80336A90(CpuContext *c) {   // shdTexOpen(data, nomo
 }
 static void uji_minigame(CpuContext *c);
 static void uji_tim(CpuContext *c);
+static void uji_jurus(CpuContext *c);
 // kelancaran video, tiap detik: berapa gambar didekode dan ditampilkan, berapa kali pemutar menyisipkan suara hening
 static uint32_t g_vDekode, g_vTampil, g_vGambar, g_vHilang, g_vHening, g_vSuara, g_vPanjang;
 ASLI(8036E160)
@@ -21,7 +22,7 @@ extern "C" void __wrap_func_80346218(CpuContext *c) { __real_func_80346218(c); g
 ASLI(80345964)
 extern "C" void __wrap_func_80345964(CpuContext *c) {   // Movie_Draw
     static uint64_t t;
-    if (static bool sudah; !sudah) { sudah = true; uji_minigame(c); uji_tim(c); }
+    if (static bool sudah; !sudah) { sudah = true; uji_minigame(c); uji_tim(c); uji_jurus(c); }
     static uint32_t a[7];
     const uint64_t kini = host_us();
     if (g_vDekode != g_vTampil) { g_vHilang += g_vDekode - g_vTampil - 1; g_vTampil = g_vDekode; }
@@ -114,4 +115,69 @@ static void uji_tim(CpuContext *c) {
     BukaTim();
     host_log("[uji] tim terbuka: %d dari 24, dengan cheat %d", sebelum, tim_terbuka(c));
     if (!config().tim) { wr32(b2, s2); wr32(b1, s1); wr32(kTimDipakai, kata); }
+}
+
+// cheat unlock_all_hisatsu: daftar jurus tiap karakter disusun oleh fungsi game sendiri (layar atur jurus)
+static void uji_jurus(CpuContext *c) {
+    constexpr uint32_t kDaftar = 0x81000000u, kUkuran = 1024u;
+    const uint32_t tabel = rd32(kGlobal - 23212u), jurus = rd32(kGlobal - 17632u);
+    host_log("[uji] jurus: tabel karakter 0x%08X, tabel jurus 0x%08X (%u), save %u", tabel, jurus, rd32(kGlobal - 17596u), rd32(kSave + 4u));
+    if (!tabel || !jurus) return;
+    uint8_t *ram = const_cast<uint8_t *>(guest_ptr(kDaftar, kUkuran)), *save = const_cast<uint8_t *>(guest_ptr(kSave, 28u + 512u));
+    const std::vector<uint8_t> simpan(ram, ram + kUkuran), simpanSave(save, save + 28u + 512u);
+    auto susun = [&](uint32_t id, uint32_t cek) {      // genWazalist(daftar, karakter, hanya yang terbuka, miximax)
+        const CpuContext awal = *c;
+        c->gpr[3] = kDaftar; c->gpr[4] = id; c->gpr[5] = cek; c->gpr[6] = 0;
+        TranslatedFunctionRegistry::FindByAddressPtr(0x800F8B14u)->rawCpuInvoker(c);
+        *c = awal;
+        int n = 0;
+        for (uint32_t i = 0; i < 16; i++) n += rd16(kDaftar + i * 2u);
+        return n;
+    };
+    int karakter = 0, semua = 0, kini = 0, tertutup = 0, buka = 0, kurang = 0;
+    for (int tahap = 0; tahap < 3; tahap++) {
+        if (tahap == 1) for (uint32_t id = 1; id < 500; id++) {
+            const uint32_t n = 2116u + id, a = kSave + 28u + (n >> 5) * 4u;
+            wr32(a, rd32(a) & ~(1u << (n & 31u)));
+        }
+        if (tahap == 2) IsiSave(config());
+        for (uint32_t id = 1; id < 412; id++) {
+            if (!KarakterSah(tabel, id)) continue;
+            const int ada = susun(id, 1);
+            if (tahap == 0) { kini += ada; continue; }
+            if (tahap == 1) { tertutup += ada; continue; }
+            const int punya = susun(id, 0);
+            karakter++; semua += punya; buka += ada;
+            if (ada != punya) { kurang++; if (kurang < 20) host_log("[uji] jurus karakter %u: %d dari %d", id, ada, punya); }
+        }
+    }
+    host_log("[uji] jurus: %d karakter, %d jurus; terbuka: save ini %d, semua ditutup %d, sesudah cheat %d; %d karakter kurang (cheat %d)",
+             karakter, semua, kini, tertutup, buka, kurang, config().jurus);
+    // Mixi Max: init__18stHissatsuWazaData menyalin bendera save ke PLAYER_DEF + 280 (24, 25, 28), dan game memeriksa jurusnya
+    auto mixi = [&]() {
+        int siap = 0, jurusSiap = 0, baris = 0;
+        for (uint32_t i = 0; i < 23 && int16_t(rd16(kTabelMixi + i * 12u)) > 0; i++, baris++) {
+            const uint32_t e = kTabelMixi + i * 12u, id = rd16(e), def = tabel + id * 328u, lama = rd32(def + 280u);
+            const CpuContext awal = *c;
+            c->gpr[3] = kDaftar; c->gpr[4] = def; c->gpr[5] = 1;
+            TranslatedFunctionRegistry::FindByAddressPtr(0x800F92D8u)->rawCpuInvoker(c);
+            *c = awal;
+            siap += rd32(def + 280u) >> (rd16(e + 2u) ? 25 : 24) & 1u;
+            wr32(def + 280u, lama);
+            c->gpr[3] = rd16(e + 8u);
+            TranslatedFunctionRegistry::FindByAddressPtr(0x80042A50u)->rawCpuInvoker(c);   // Savedata_ChkMixiMaxWazaEnableFlag
+            jurusSiap += c->gpr[3] == 1;
+            *c = awal;
+        }
+        host_log("[uji] Mixi Max: %d dari %d terbuka di layar jurus, %d jurusnya terbuka", siap, baris, jurusSiap);
+    };
+    const std::vector<uint8_t> simpanMixi(ram, ram + kUkuran);
+    std::vector<uint32_t> bendera;
+    for (uint32_t id = 0; id < 412; id++) { const uint32_t a = kSave + 0x10000u - 21132u + id * 60u; bendera.push_back(rd32(a)); wr32(a, rd32(a) & ~112u); }
+    mixi();
+    IsiSave(config());
+    mixi();
+    for (uint32_t id = 0; id < 412; id++) wr32(kSave + 0x10000u - 21132u + id * 60u, bendera[id]);
+    memcpy(ram, simpan.data(), kUkuran);
+    memcpy(save, simpanSave.data(), simpanSave.size());
 }

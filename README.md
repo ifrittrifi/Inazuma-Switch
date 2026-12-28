@@ -28,7 +28,7 @@ Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R
 |---|---|
 | `[video] resolution` | `2` = 2x (bawaan), `1` = asli Wii, `3` = 3x, `0` = ikut layar (2 handheld, 3 dock) |
 | `[cheat] regen_lightning_gauge`, `regen_fire_gauge`, `regen_tp` | angka = persen dari maksimum per detik, `false` = mati |
-| `[cheat] unlock_all_character`, `unlock_all_hissatsu`, `unlock_all_teams` | `true` / `false`; permanen hanya bila game di-save |
+| `[cheat] unlock_all_character`, `unlock_all_hissatsu`, `unlock_all_teams` | `true` / `false`; permanen hanya bila game di-save. `unlock_all_hissatsu` juga membuka Mixi Max |
 | `[cheat] money` | angka 0 sampai 99999999 (ditahan di angka itu), `false` = mati |
 | `[cheat] auto_win_minigame` | `true` = selalu menang di semua minigame (nilai Platinum, dan mengalahkan semua lawan COM), `false` = mati |
 | `[log] profiler` | `0` = mati (bawaan), `1` = catat fungsi terberat ke log; memperlambat game, hanya untuk mencari penyebab lambat |

@@ -1,5 +1,5 @@
 // Cheat dari config.ini. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
-// MI_calTensionGauge, set_score (MAPCLS_MINIGAME_001-009), tkResultExe, res_cal_rank, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
+// MI_calTensionGauge, set_score (MAPCLS_MINIGAME_001-009), tkResultExe, res_cal_rank, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, GetMiximaxData, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
 //   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
 // Disertakan dari guest.cpp.
 namespace {
@@ -145,6 +145,29 @@ void BukaJurusPemain(int32_t id) {
     }
 }
 
+// Mixi Max: jurusnya tidak memakai bendera jurus, tetapi bendera di data karakter yang dipasang game sesudah syaratnya
+// dipenuhi (Result_CollectPlayerResult, chk_wazget_ex): 16 = Mixi Max pertama, 32 = kedua, 64 = jurus 407.
+// Tabel di kode mod: karakter, nomor Mixi Max, tiga data lain, dua jurus; tiap baris 6 x s16.
+constexpr uint32_t kTabelMixi = 0x809E02BCu;
+
+void BukaMixiMax() {
+    int baru = 0;
+    for (uint32_t i = 0; i < 23; ++i) {
+        const uint32_t e = kTabelMixi + i * 12u;
+        const int32_t id = static_cast<int16_t>(rd16(e));
+        if (id <= 0 || id >= 412) break;
+        const uint32_t bit = (rd16(e + 2u) == 0 ? 16u : 32u) | (rd16(e + 8u) == 407 || rd16(e + 10u) == 407 ? 64u : 0u);
+        const uint32_t alamat = kSave + 0x10000u - 21132u + static_cast<uint32_t>(id) * 60u, kata = rd32(alamat);
+        if ((kata | bit) != kata) {
+            wr32(alamat, kata | bit);
+            ++baru;
+        }
+    }
+    if (baru != 0) {
+        host_log("[cheat] %d Mixi Max dibuka", baru);
+    }
+}
+
 // ChkPlyIDEnableScout: hanya karakter yang memang bisa direkrut (365 dari 411 baris tabel).
 bool KarakterSah(uint32_t tabel, uint32_t id) {
     const uint32_t e = tabel + id * 328u;
@@ -203,6 +226,9 @@ void IsiSave(const Config& s) {
     }
     for (int32_t id = 1; s.jurus && id <= 476; ++id) {
         PasangJurus(id);
+    }
+    if (s.jurus) {
+        BukaMixiMax();
     }
 }
 
