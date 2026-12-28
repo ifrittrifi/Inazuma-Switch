@@ -18,6 +18,7 @@ const Kunci kDaftar[] = {
     {"cheat", "unlock_all_hissatsu", "false", nullptr},
     {"cheat", "money", "false", "# Angka = jumlah uang (0 sampai 99999999), tanpa titik atau koma. false = mati."},
     {"cheat", "unlock_all_teams", "false", nullptr},
+    {"cheat", "auto_win_minigame", "false", "# true = selalu menang di semua minigame, apa pun hasil permainannya."},
     {"log", "profiler", "0", "# 1 = catat fungsi terberat ke log untuk mencari penyebab lambat (memperlambat game), 0 = mati"},
 };
 
@@ -112,9 +113,10 @@ Config muat() {
     c.jurus = nilai[5] == "true";
     c.uang = uang(nilai[6]);
     c.tim = nilai[7] == "true";
-    c.profil = nilai[8] == "true" || nilai[8] == "1";
-    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d tim=%d uang=%lld profil=%d", c.resolusi,
-             c.petir, c.api, c.tp, c.karakter, c.jurus, c.tim, (long long)c.uang, c.profil);
+    c.minigame = nilai[8] == "true";
+    c.profil = nilai[9] == "true" || nilai[9] == "1";
+    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d tim=%d uang=%lld minigame=%d profil=%d", c.resolusi,
+             c.petir, c.api, c.tp, c.karakter, c.jurus, c.tim, (long long)c.uang, c.minigame, c.profil);
     return c;
 }
 }  // namespace

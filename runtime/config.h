@@ -15,7 +15,7 @@ struct Config {
     int resolusi = 2;               // 0 = ikut layar, 1 = 640x528, 2 = 2x, 3 = 3x
     bool profil = false;
     double petir = 0, api = 0, tp = 0;   // persen dari maksimum per detik; 0 = mati
-    bool karakter = false, jurus = false, tim = false;
+    bool karakter = false, jurus = false, tim = false, minigame = false;
     int64_t uang = -1;              // -1 = mati
 };
 const Config &config();             // dibaca sekali

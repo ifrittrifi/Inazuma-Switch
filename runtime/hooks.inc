@@ -203,3 +203,23 @@ extern "C" void __wrap_func_80333C5C(CpuContext *c) {
     c->gpr[3] = akhirAsal;
     c->gpr[4] = akhirTujuan;
 }
+
+// akhir minigame: set_score__19MAPCLS_MINIGAME_00NFv (cheat.inc)
+ASLI(801A80D0)
+ASLI(801AA97C)
+ASLI(801AD878)
+ASLI(801AF9CC)
+ASLI(80194CF8)
+ASLI(80247130)
+ASLI(8024B16C)
+ASLI(8024DCE4)
+ASLI(8024399C)
+extern "C" void __wrap_func_801A80D0(CpuContext *c) { minigame_selesai(c, 1, __real_func_801A80D0, config().minigame); }
+extern "C" void __wrap_func_801AA97C(CpuContext *c) { minigame_selesai(c, 2, __real_func_801AA97C, config().minigame); }
+extern "C" void __wrap_func_801AD878(CpuContext *c) { minigame_selesai(c, 3, __real_func_801AD878, config().minigame); }
+extern "C" void __wrap_func_801AF9CC(CpuContext *c) { minigame_selesai(c, 4, __real_func_801AF9CC, config().minigame); }
+extern "C" void __wrap_func_80194CF8(CpuContext *c) { minigame_selesai(c, 5, __real_func_80194CF8, config().minigame); }
+extern "C" void __wrap_func_80247130(CpuContext *c) { minigame_selesai(c, 6, __real_func_80247130, config().minigame); }
+extern "C" void __wrap_func_8024B16C(CpuContext *c) { minigame_selesai(c, 7, __real_func_8024B16C, config().minigame); }
+extern "C" void __wrap_func_8024DCE4(CpuContext *c) { minigame_selesai(c, 8, __real_func_8024DCE4, config().minigame); }
+extern "C" void __wrap_func_8024399C(CpuContext *c) { minigame_selesai(c, 9, __real_func_8024399C, config().minigame); }

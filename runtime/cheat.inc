@@ -1,5 +1,5 @@
 // Cheat dari config.ini. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
-// MI_calTensionGauge, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
+// MI_calTensionGauge, set_score (MAPCLS_MINIGAME_001-009), tkResultExe, res_cal_rank, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
 //   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
 // Disertakan dari guest.cpp.
 namespace {
@@ -203,6 +203,52 @@ void IsiSave(const Config& s) {
     }
     for (int32_t id = 1; s.jurus && id <= 476; ++id) {
         PasangJurus(id);
+    }
+}
+
+// ---- Minigame ----
+// Kesembilan minigame berakhir lewat set_score masing-masing: skor tiap pemain disalin ke hasil, lalu nilai (0 = Platinum
+// sampai 3 = Bronze) ditentukan dari skor total. Layar hasil memakai nilai itu saat latihan dan rekor, dan membandingkan
+// skor antar pemain saat melawan COM (Caravan, versus, turnamen).
+constexpr uint32_t kMgMode = 5u;        // 0 latihan, 1 rekor, 2 Caravan, 3 versus, 4 turnamen
+constexpr uint32_t kMgPemain = 15u;     // jumlah pemain
+constexpr uint32_t kMgCom = 22u;        // per pemain, 1 = COM
+constexpr uint32_t kMgNilai = 189u;
+constexpr uint32_t kMgSkor[9] = {25604, 25440, 25464, 25536, 25436, 25440, 25436, 25436, 25464};   // s32 per pemain
+constexpr int64_t kMgSepersepuluh = 192;    // minigame 004: skor = waktu, terkecil menang, ditampilkan per 0,1 detik
+
+void minigame_selesai(CpuContext* c, uint32_t nomor, void (*asli)(CpuContext*), bool menang) {
+    const uint32_t mg = c->gpr[3];
+    const bool waktu = nomor == 4;
+    const uint32_t skor = mg + kMgSkor[nomor - 1], pemain = std::min<uint32_t>(rd8(mg + kMgPemain), 4u);
+    const int mode = static_cast<int8_t>(rd8(mg + kMgMode));
+    if (menang && mode >= 2) {
+        // Semua pemain manusia digeser sama jauh sampai yang terendah pun mengungguli COM terbaik; urutan antar manusia tetap.
+        const int64_t satuan = waktu ? -kMgSepersepuluh : 1;
+        bool adaCom = false, adaManusia = false;
+        int64_t com = 0, manusia = 0;       // dalam satuan: makin besar makin baik
+        for (uint32_t i = 0; i < pemain; ++i) {
+            const int64_t v = static_cast<int32_t>(rd32(skor + i * 4u));
+            const int64_t n = waktu ? -(v / kMgSepersepuluh) : v;
+            if (rd8(mg + kMgCom + i) != 0) {
+                com = adaCom ? std::max(com, n) : n;
+                adaCom = true;
+            } else {
+                manusia = adaManusia ? std::min(manusia, n) : n;
+                adaManusia = true;
+            }
+        }
+        const int64_t geser = adaCom && adaManusia ? std::max<int64_t>(com + 1 - manusia, 0) : 0;
+        for (uint32_t i = 0; geser != 0 && i < pemain; ++i) {
+            if (rd8(mg + kMgCom + i) == 0) {
+                wr32(skor + i * 4u, static_cast<uint32_t>(static_cast<int32_t>(rd32(skor + i * 4u)) + geser * satuan));
+            }
+        }
+    }
+    asli(c);
+    if (menang) {
+        MemoryInline::Write8Slow(mg + kMgNilai, 0);
+        host_log("[cheat] minigame %u dimenangkan (mode %d)", nomor, mode);
     }
 }
 

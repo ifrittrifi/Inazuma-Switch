@@ -8,6 +8,7 @@ extern "C" void __wrap_func_80336A90(CpuContext *c) {   // shdTexOpen(data, nomo
     if (c->gpr[3] && MemoryInline::Read32Slow(c->gpr[3]) != 0x53485458) { host_log("[uji] tekstur %d kosong", int(c->gpr[4])); c->gpr[3] = 0; }
     __real_func_80336A90(c);
 }
+static void uji_minigame(CpuContext *c);
 // kelancaran video, tiap detik: berapa gambar didekode dan ditampilkan, berapa kali pemutar menyisipkan suara hening
 static uint32_t g_vDekode, g_vTampil, g_vGambar, g_vHilang, g_vHening, g_vSuara, g_vPanjang;
 ASLI(8036E160)
@@ -19,6 +20,7 @@ extern "C" void __wrap_func_80346218(CpuContext *c) { __real_func_80346218(c); g
 ASLI(80345964)
 extern "C" void __wrap_func_80345964(CpuContext *c) {   // Movie_Draw
     static uint64_t t;
+    if (static bool sudah; !sudah) { sudah = true; uji_minigame(c); }
     static uint32_t a[7];
     const uint64_t kini = host_us();
     if (g_vDekode != g_vTampil) { g_vHilang += g_vDekode - g_vTampil - 1; g_vTampil = g_vDekode; }
@@ -31,4 +33,59 @@ extern "C" void __wrap_func_80345964(CpuContext *c) {   // Movie_Draw
         t = kini; memcpy(a, b, sizeof a);
     }
     __real_func_80345964(c);
+}
+
+// cheat auto_win_minigame: objek minigame buatan dinilai oleh set_score dan res_cal_rank asli game, sekali saat video diputar
+static void uji_minigame(CpuContext *c) {
+    static const struct { void (*asli)(CpuContext *); uint32_t jumlah; } kUji[9] = {
+        {__real_func_801A80D0, 25448}, {__real_func_801AA97C, 25508}, {__real_func_801AD878, 25520}, {__real_func_801AF9CC, 25460}, {__real_func_80194CF8, 33288},
+        {__real_func_80247130, 40184}, {__real_func_8024B16C, 25484}, {__real_func_8024DCE4, 25460}, {__real_func_8024399C, 25520}};
+    constexpr uint32_t kObjek = 0x81000000u, kParam = kObjek + 0xB000u, kTeks = kObjek + 0xD000u, kUkuran = 0x13000u, kTabel = 0x805130B8u + 264u;
+    uint8_t *ram = const_cast<uint8_t *>(guest_ptr(kObjek, kUkuran));
+    const std::vector<uint8_t> simpan(ram, ram + kUkuran);
+    const uint32_t tabel = rd32(kTabel);
+    const CpuContext awal = *c;
+    int salah = 0, kalahAsli = 0, jumlah = 0;
+    for (uint32_t n = 1; n <= 9; n++)
+        for (int mode = 0; mode <= 4; mode++)
+            for (int susunan = 0; susunan < 3; susunan++)       // manusia satu; dua manusia; skor manusia sudah terbaik
+                for (int cheat = 0; cheat < 2; cheat++) {
+                    memset(ram, 0, kUkuran);
+                    const bool waktu = n == 4;
+                    const uint32_t pemain = mode == 2 ? 2 : 4, manusia = susunan == 1 && mode != 2 ? 2 : 1;
+                    auto w8 = [](uint32_t a, uint8_t v) { MemoryInline::Write8Slow(a, v); };
+                    w8(kObjek + 5, mode); w8(kObjek + 14, pemain); w8(kObjek + 15, pemain);
+                    wr32(kObjek + 148, kParam);
+                    for (uint32_t i = 0; i < 0x2000; i += 4) wr32(kParam + i, waktu ? 0 : 99999999);   // ambang yang tidak tercapai
+                    for (uint32_t i = 0; i < 0x6000 - 16; i += 4) wr32(kTeks + i, kTeks + 0x5FF0);
+                    wr32(kTeks + 0x5FF0, 0x25642E25); wr32(kTeks + 0x5FF4, 0x64000000);               // "%d.%d"
+                    wr32(kTabel, kTeks);
+                    wr32(kObjek + kUji[n - 1].jumlah, pemain);
+                    for (uint32_t i = 0; i < pemain; i++) {
+                        const bool com = i >= manusia;
+                        const int32_t s = com ? 30 + int(i) : susunan == 2 ? 90 : 3 + int(i);
+                        w8(kObjek + 22 + i, com);
+                        wr32(kObjek + kMgSkor[n - 1] + i * 4, waktu ? (200 - s) * 192 + 50 : s);
+                    }
+                    c->gpr[3] = kObjek;
+                    minigame_selesai(c, n, kUji[n - 1].asli, cheat != 0);
+                    const uint32_t nilai = rd8(kObjek + 189);
+                    c->gpr[3] = kObjek;
+                    ios_reply(c, 0x8019B8C0u, kObjek, 0);           // res_cal_rank
+                    int terbaik = 0;                                // manusia yang kalah dari COM
+                    for (uint32_t i = 0; i < manusia; i++) terbaik += rd8(kObjek + 728 + i) >= manusia;
+                    const int32_t a = rd32(kObjek + 712), b = rd32(kObjek + 716);
+                    const bool caravan = mode != 2 || (waktu ? a < b : a > b);
+                    const bool urut = manusia < 2 || (waktu ? a > b : a < b);   // urutan antar manusia tidak berubah
+                    jumlah += cheat;
+                    if (!cheat) kalahAsli += nilai == 3;
+                    else if (nilai != 0 || !urut || (mode >= 2 && (terbaik || !caravan))) {
+                        salah++;
+                        host_log("[uji] minigame %u mode %d susunan %d SALAH: nilai=%u kalah=%d skor=%d/%d", n, mode, susunan, nilai, terbaik, a, b);
+                    }
+                    *c = awal;
+                }
+    wr32(kTabel, tabel);
+    memcpy(ram, simpan.data(), kUkuran);
+    host_log("[uji] minigame: %d kasus, %d salah; tanpa cheat %d kasus bernilai terendah", jumlah, salah, kalahAsli);
 }
