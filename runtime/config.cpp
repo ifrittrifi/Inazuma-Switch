@@ -21,6 +21,7 @@ const Kunci kDaftar[] = {
     {"cheat", "auto_win_minigame", "false", "# true = selalu menang di semua minigame, apa pun hasil permainannya."},
     {"cheat", "unlock_all_item_shop", "false", "# true = semua barang di toko bisa dibeli (uang tetap terpakai). Menjadi permanen setelah game di-save."},
     {"cheat", "max_all_bond", "false", "# true = ikatan semua karakter 100. Menjadi permanen setelah game di-save."},
+    {"cheat", "hissatsu_gauge_reduce", "false", "# Angka = gauge yang dibutuhkan tiap level hissatsu, persen dari aslinya (20 = cukup 20%). false = mati."},
     {"log", "profiler", "0", "# 1 = catat fungsi terberat ke log untuk mencari penyebab lambat (memperlambat game), 0 = mati"},
 };
 
@@ -31,6 +32,11 @@ std::string rapi(const std::string &s) {
 double persen(const std::string &v) {   // "false" dan "true" menjadi 0
     const double d = strtod(v.c_str(), nullptr);
     return std::isfinite(d) ? std::clamp(d, 0.0, 100.0) : 0.0;
+}
+double sisa_gauge(const std::string &v) {   // selain angka berarti mati
+    char *akhir = nullptr;
+    const double d = strtod(v.c_str(), &akhir);
+    return v.empty() || *akhir || !std::isfinite(d) || d < 0 ? -1 : std::min(d, 100.0);
 }
 int64_t uang(const std::string &v) {    // selain angka bulat berarti mati
     if (v.empty() || v.find_first_not_of("0123456789") != std::string::npos) return -1;
@@ -118,9 +124,10 @@ Config muat() {
     c.minigame = nilai[8] == "true";
     c.toko = nilai[9] == "true";
     c.ikatan = nilai[10] == "true";
-    c.profil = nilai[11] == "true" || nilai[11] == "1";
-    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d tim=%d uang=%lld minigame=%d toko=%d ikatan=%d profil=%d", c.resolusi,
-             c.petir, c.api, c.tp, c.karakter, c.jurus, c.tim, (long long)c.uang, c.minigame, c.toko, c.ikatan, c.profil);
+    c.gauge = sisa_gauge(nilai[11]);
+    c.profil = nilai[12] == "true" || nilai[12] == "1";
+    host_log("[config] resolution=%d petir=%g api=%g tp=%g karakter=%d jurus=%d tim=%d uang=%lld minigame=%d toko=%d ikatan=%d gauge=%g profil=%d", c.resolusi,
+             c.petir, c.api, c.tp, c.karakter, c.jurus, c.tim, (long long)c.uang, c.minigame, c.toko, c.ikatan, c.gauge, c.profil);
     return c;
 }
 }  // namespace

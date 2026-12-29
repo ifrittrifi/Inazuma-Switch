@@ -6,6 +6,7 @@
 #include "host.h"
 #include "fiber.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>

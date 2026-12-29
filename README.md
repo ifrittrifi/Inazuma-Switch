@@ -28,6 +28,7 @@ Kontrol: gamepad Switch dibaca game sebagai Classic Controller (A, B, X, Y, L, R
 |---|---|
 | `[video] resolution` | `2` = 2x (bawaan), `1` = asli Wii, `3` = 3x, `0` = ikut layar (2 handheld, 3 dock) |
 | `[cheat] regen_lightning_gauge`, `regen_fire_gauge`, `regen_tp` | angka = persen dari maksimum per detik, `false` = mati |
+| `[cheat] hissatsu_gauge_reduce` | angka 0 sampai 100 = gauge yang dibutuhkan untuk tiap level hissatsu tembakan, persen dari aslinya (`20` = cukup 20%, `100` = normal), `false` = mati; hanya tim yang dimainkan manusia |
 | `[cheat] unlock_all_character`, `unlock_all_hissatsu`, `unlock_all_teams` | `true` / `false`; permanen hanya bila game di-save. `unlock_all_hissatsu` juga membuka Mixi Max |
 | `[cheat] unlock_all_item_shop` | `true` = semua barang di toko bisa dibeli (uang tetap terpakai), `false` = mati; permanen hanya bila game di-save |
 | `[cheat] max_all_bond` | `true` = ikatan semua karakter 100, `false` = mati; permanen hanya bila game di-save |

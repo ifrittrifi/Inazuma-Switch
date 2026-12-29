@@ -1,5 +1,5 @@
 // Cheat dari config.ini. Alamat dan rumus dari kode game: MI_calGenkiPoint, MI_addGenkiPoint, MI_addInazmaPoint,
-// MI_calTensionGauge, set_score (MAPCLS_MINIGAME_001-009), tkResultExe, res_cal_rank, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, GetMiximaxData, _ListRenew__16ClubroomMenuItem, Savedata_getPlayeData_KizunaData, Savedata_AddKizuna, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
+// MI_calTensionGauge, energy_shoot_power, set_score (MAPCLS_MINIGAME_001-009), tkResultExe, res_cal_rank, Savedata_SetPlayerFlag, Savedata_SetWazaEnableFlag_PlyID, GetMiximaxData, _ListRenew__16ClubroomMenuItem, Savedata_getPlayeData_KizunaData, Savedata_AddKizuna, ChkPlyIDEnableScout, MatchSetting_SetSelectTeam.
 //   lightning gauge = InazmaPoint (per pemain di lapangan), fire gauge = TensionGauge (per tim), TP = GenkiPoint.
 // Disertakan dari guest.cpp.
 namespace {
@@ -352,6 +352,29 @@ void minigame_selesai(CpuContext* c, uint32_t nomor, void (*asli)(CpuContext*), 
         MemoryInline::Write8Slow(mg + kMgNilai, 0);
         host_log("[cheat] minigame %u dimenangkan (mode %d)", nomor, mode);
     }
+}
+
+// ---- Gauge hissatsu ----
+// energy_shoot_power: selama tombol tembak ditahan, gauge pemain (PWORK+228, 0 sampai 6) naik lama frame x 0,1 x laju / 100;
+// levelnya = bagian bulat, hissatsu Lv 1/2/3 terbuka di 3/4/5. Butuh gauge N% = naik 100/N kali lebih cepat, jadi lama
+// frame yang dibaca fungsi itu dikalikan. Paling banyak satu level per frame, karena syarat TP diperiksa di tiap level.
+void gauge_hissatsu(CpuContext* c, void (*asli)(CpuContext*), double persen) {
+    constexpr uint32_t kLamaFrame = 0x809025E8u;    // shdwk + 56
+    constexpr uint32_t kLaju = kGlobal - 15806u;    // s8: diam, bergerak, sudah Lv 1
+    const uint32_t pw = c->gpr[3], sisi = rd8(pw + 128u);
+    if (persen < 0 || persen >= 100 || sisi > 1 || rd32(kSisiManusia + sisi * 4u) == 0) {
+        asli(c);
+        return;
+    }
+    const float lama = rdf(kLamaFrame), isi = rdf(pw + 228u);
+    const int laju = static_cast<int8_t>(rd8(kLaju + (isi >= 3.0f ? 2u : rdf(pw + 136u) > 0.0f ? 1u : 0u)));
+    const double naik = lama * 0.1 * laju / 100.0;
+    if (naik > 0) {
+        const double batas = (std::floor(isi) + 1.5 - isi) / naik;
+        wrf(kLamaFrame, static_cast<float>(lama * std::max(1.0, persen > 0 ? std::min(100.0 / persen, batas) : batas)));
+    }
+    asli(c);
+    wrf(kLamaFrame, lama);
 }
 
 // tiap retrace, dari vi.inc
