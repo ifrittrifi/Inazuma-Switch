@@ -145,6 +145,14 @@ uint64_t efb_stamp(uint32_t addr) {
     const uint8_t *p = phys(addr, 256);
     return p ? hash_bytes(0xCBF29CE484222325ull, p, 256) : 0;
 }
+// Di Wii salinan menimpa RAM. Tanda unik di blok pertamanya menggantikan itu: tekstur yang kemudian dimuat di alamat
+// sama pasti menghapus tandanya, juga bila awalnya nol semua (tulisan babak) persis seperti isi RAM sebelum disalin.
+void tandai_salinan(uint32_t addr) {
+    if (uint8_t *p = const_cast<uint8_t *>(phys(addr, 32))) {
+        const uint32_t tanda[8] = {0x4E4C4153, addr, ~addr, 0x5A5A5A5A, 0xA5A5A5A5, addr * 0x9E3779B1u, 0x53414C4E, addr ^ 0x13579BDF};
+        memcpy(p, tanda, 32);
+    }
+}
 const Salinan *from_efb_copy(uint32_t addr) {
     const auto it = efb_copies.find(addr);
     if (it == efb_copies.end()) return nullptr;
