@@ -251,3 +251,48 @@ static void uji_toko_ikatan(CpuContext *c) {
     host_log("[uji] ikatan: %d putaran %llu us, sesudah penuh %llu us", putaran, (unsigned long long)(t1 - t0), (unsigned long long)(host_us() - t2));
     for (const Simpan &s : simpan) memcpy(s.p, s.isi.data(), s.isi.size());
 }
+
+// cheat hissatsu_gauge_reduce: sekali di pertandingan, fungsi gauge asli dijalankan untuk pemain manusia sampai tiap level
+static void uji_gauge(CpuContext *c) {
+    uint32_t pw = 0;
+    for (uint32_t i = 0; i < 22 && !pw; i++) {
+        const uint32_t p = kPemain + i * 256u, sisi = rd8(p + 128u);
+        if (sisi < 2 && rd32(kSisiManusia + sisi * 4u) && rd8(p + 144u) == 4 && rd16(0x807A2408u + 0x10000u - 28384u + rd8(p + 130u) * 16u)) pw = p;
+    }
+    const uint32_t e = pw ? CariEntri(rd8(pw + 46u), int16_t(rd16(pw + 68u))) : 0;
+    host_log("[uji] gauge: pemain 0x%08X entri 0x%08X lama frame %g laju %d %d %d", pw, e, rdf(0x809025E8u), int8_t(rd8(kGlobal - 15806u)), int8_t(rd8(kGlobal - 15805u)), int8_t(rd8(kGlobal - 15804u)));
+    if (!e) return;
+    uint8_t *ram = const_cast<uint8_t *>(guest_ptr(pw, 256));
+    const std::vector<uint8_t> simpan(ram, ram + 256);
+    const uint32_t tanda = rd32(e + 280u);
+    const uint16_t petir = rd16(kPoin + rd8(pw + 46u) * 192u + rd32(e + 4u) * 12u);
+    const float lama = rdf(0x809025E8u);
+    for (int penuh = 1; penuh >= 0; penuh--)        // penuh = lightning gauge dan TP cukup
+        for (double persen : {-1.0, 100.0, 80.0, 50.0, 20.0, 1.0, 0.0}) {
+            wrf(pw + 228u, 0); MemoryInline::Write8Slow(pw + 146u, 0);
+            wr32(e + 280u, penuh ? tanda | kKunci : tanda & ~kKunci);
+            if (!penuh) wr16(kPoin + rd8(pw + 46u) * 192u + rd32(e + 4u) * 12u, 0);
+            int frame[7] = {}, lompat = 0, akhir = 0;
+            for (int n = 1; n <= 4000; n++) {
+                const CpuContext awal = *c;
+                c->gpr[3] = pw;
+                gauge_hissatsu(c, __real_func_800B02F0, persen);
+                *c = awal;
+                const int lv = std::min<int>(rdf(pw + 228u), 6);
+                lompat += lv > akhir + 1;
+                for (int k = akhir + 1; k <= lv; k++) frame[k] = n;
+                akhir = std::max(akhir, lv);
+            }
+            host_log("[uji] gauge %s persen %g: frame sampai Lv1 %d Lv2 %d Lv3 %d penuh %d, melompat %d, lama frame utuh %d", penuh ? "boleh" : "lightning kosong", persen,
+                     frame[3], frame[4], frame[5], frame[6], lompat, rdf(0x809025E8u) == lama);
+        }
+    memcpy(ram, simpan.data(), 256);
+    wr32(e + 280u, tanda);
+    wr16(kPoin + rd8(pw + 46u) * 192u + rd32(e + 4u) * 12u, petir);
+}
+ASLI(800B1B74)
+extern "C" void __wrap_func_800B1B74(CpuContext *c) {     // calc_mixi_power, tiap frame pertandingan
+    static int n;
+    if (rd32(kJeda) == 0 && ++n == 120) uji_gauge(c);
+    __real_func_800B1B74(c);
+}

@@ -16,6 +16,7 @@ struct Config {
     bool profil = false;
     double petir = 0, api = 0, tp = 0;   // persen dari maksimum per detik; 0 = mati
     bool karakter = false, jurus = false, tim = false, minigame = false, toko = false, ikatan = false;
+    double gauge = -1;              // gauge hissatsu yang dibutuhkan, persen dari aslinya; -1 = mati
     int64_t uang = -1;              // -1 = mati
 };
 const Config &config();             // dibaca sekali

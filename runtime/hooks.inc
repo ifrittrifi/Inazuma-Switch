@@ -224,3 +224,7 @@ extern "C" void __wrap_func_80247130(CpuContext *c) { minigame_selesai(c, 6, __r
 extern "C" void __wrap_func_8024B16C(CpuContext *c) { minigame_selesai(c, 7, __real_func_8024B16C, config().minigame); }
 extern "C" void __wrap_func_8024DCE4(CpuContext *c) { minigame_selesai(c, 8, __real_func_8024DCE4, config().minigame); }
 extern "C" void __wrap_func_8024399C(CpuContext *c) { minigame_selesai(c, 9, __real_func_8024399C, config().minigame); }
+
+// gauge hissatsu: energy_shoot_power__FP6_PWORK (cheat.inc)
+ASLI(800B02F0)
+extern "C" void __wrap_func_800B02F0(CpuContext *c) { gauge_hissatsu(c, __real_func_800B02F0, config().gauge); }
