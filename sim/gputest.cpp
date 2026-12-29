@@ -126,6 +126,17 @@ int main(int argc, char **argv) {
     tekstur(0, TS, 320, 228, 6); tahap(0, c4(15, 8, 10, 15), a3(7, 7, 7, 5), 0, 0, 0); kotak(400, 290, 220, 150, 0, 0xFFFFFFFF, true);
     hapus_dan_tampil(); ambil(dir + "/2_cahaya.ppm");
 
+    // 3: kiri = salinan layar; kanan = tekstur berawalan nol yang dimuat di alamat bekas salinan (tulisan babak)
+    const uint32_t TB = 0x300000;
+    awal(true); vcd(false, true, 1); bp(0, 1 | 1 << 4); xf(0x1009, {1}); xf(0x103F, {1}); xf(0x100E, {1, 1, 1, 1}); xf(0x1040, {5 << 7}); bp(0x40, 0);
+    tahap(0, c4(15, 15, 15, 10), a3(7, 7, 7, 5), -1, 0, 0); kotak(0, 0, 640, 456, 0, 0xFF4040FF, true);
+    bp(0x49, 0); bp(0x4A, 639 | 455 << 10); bp(0x4B, TB >> 5); bp(0x52, 1 << 9 | 1 << 11 | (4 & 7) << 4);
+    tekstur(0, TB, 320, 228, 4); tahap(0, c4(15, 15, 15, 8), a3(7, 7, 7, 4), 0, 0, 0); kotak(40, 100, 250, 250, 0, 0xFFFFFFFF, true);
+    gx_draw_done();
+    memset(ram + TB, 0, 256); memset(ram + TB + 256, 255, 768);
+    tekstur(0, TB, 32, 32, 1); kotak(350, 100, 250, 250, 0, 0xFFFFFFFF, true);
+    hapus_dan_tampil(); ambil(dir + "/3_bekas_salinan.ppm");
+
     // susunan TEV, cahaya, dan koordinat acak; dipakai membandingkan dua versi perender (ACAK=nomor adegan)
     const char *acak = getenv("ACAK");
     uint32_t benih = 12345;

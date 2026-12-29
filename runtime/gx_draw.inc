@@ -601,6 +601,7 @@ void salin_efb(uint32_t data) {
         d.h = int16_t(d.asal[3] >> separuh);
         if (d.w < 1) d.w = 1;
         if (d.h < 1) d.h = 1;
+        tandai_salinan(addr);
         efb_copies[addr] = {d.kunci, efb_stamp(addr), d.w, d.h};
         ubah_bp = true;            // tekstur yang sedang terpasang bisa berubah arti
         static std::map<uint64_t, bool> sudah;
